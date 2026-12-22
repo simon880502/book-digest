@@ -26,6 +26,7 @@ async function renderLibrary() {
   app.innerHTML = `${nav('#/')}
   <main>
     <h1>我的書櫃</h1>
+    <div id="jobs"></div>
     ${passcode.get() ? '<div class="row"><button class="btn ghost" id="sync">立即同步</button></div>' : ''}
     ${!passcode.get() ? '<p>先到「設定」輸入密碼，就能看到雲端書櫃。</p>' : offline ? '<p class="muted small">目前離線，只顯示這台裝置上的書。</p>' : ''}
     ${
@@ -43,6 +44,7 @@ async function renderLibrary() {
     }
   </main>`
   document.getElementById('sync')?.addEventListener('click', () => renderLibrary())
+  refreshJobs()
 }
 
 // ---------- Settings ----------
@@ -83,9 +85,89 @@ function renderSettings() {
   })
 }
 
-// ---------- New ----------
-let running: AbortController | null = null
+// ---------- Jobs: summaries run in the background so you can keep using the app ----------
+interface Job {
+  id: number
+  title: string
+  started: number
+  chars: number
+  error?: string
+  controller: AbortController
+}
+const jobs: Job[] = []
+let jobSeq = 0
+const jobsActive = () => jobs.some((j) => !j.error)
 
+function jobsHtml(): string {
+  if (jobs.length === 0) return ''
+  return `<div class="card"><h2>整理中</h2>${jobs
+    .map((j) => {
+      const secs = Math.round((Date.now() - j.started) / 1000)
+      const state = j.error
+        ? `<span class="err">${esc(j.error)}</span>`
+        : j.chars
+          ? `正在寫摘要… 已產生 ${j.chars.toLocaleString()} 字元`
+          : `Claude 正在讀整本書… 已經過 ${secs} 秒（通常 1–5 分鐘）`
+      return `<div class="job"><p><b>${esc(j.title)}</b><br>${state}</p>
+        <button class="btn ghost" data-job="${j.id}">${j.error ? '移除' : '取消'}</button></div>`
+    })
+    .join('')}
+    <p class="muted small">整理期間請不要關掉這個 App 或讓裝置休眠，可以切到別頁或再上傳別本。</p></div>`
+}
+
+/** Redraws the job list on whichever page shows it. */
+function refreshJobs() {
+  const box = document.getElementById('jobs')
+  if (!box) return
+  box.innerHTML = jobsHtml()
+  box.querySelectorAll<HTMLButtonElement>('button[data-job]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const j = jobs.find((x) => x.id === Number(btn.dataset.job))
+      if (!j) return
+      if (j.error) jobs.splice(jobs.indexOf(j), 1)
+      else j.controller.abort()
+      refreshJobs()
+    })
+  })
+}
+setInterval(() => {
+  if (jobsActive()) refreshJobs()
+}, 2000)
+
+window.addEventListener('beforeunload', (e) => {
+  if (jobsActive()) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+})
+
+async function runJob(fileName: string, book: Book) {
+  const job: Job = { id: ++jobSeq, title: book.title, started: Date.now(), chars: 0, controller: new AbortController() }
+  jobs.push(job)
+  refreshJobs()
+  try {
+    const r = await summarize(passcode.get(), book, (c) => { job.chars = c }, job.controller.signal)
+    const saved: SavedBook = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+      fileName,
+      createdAt: Date.now(),
+      model: r.model,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+      digest: { ...r.digest, title: r.digest.title || book.title, author: r.digest.author || book.author },
+    }
+    await books.put(saved)
+    jobs.splice(jobs.indexOf(job), 1)
+    if (!location.hash || location.hash === '#/') renderLibrary()
+    else refreshJobs()
+  } catch (err) {
+    if (job.controller.signal.aborted) jobs.splice(jobs.indexOf(job), 1)
+    else job.error = explainError(err)
+    refreshJobs()
+  }
+}
+
+// ---------- New ----------
 function renderNew() {
   if (!passcode.get()) {
     app.innerHTML = `${nav('#/new')}<main><h1>新增</h1>
@@ -95,13 +177,16 @@ function renderNew() {
   app.innerHTML = `${nav('#/new')}
   <main>
     <h1>上傳 EPUB</h1>
+    <div id="jobs"></div>
     <label class="drop"><input id="file" type="file" accept=".epub,application/epub+zip">
       <span>點這裡選擇 EPUB 檔</span></label>
     <div id="status"></div>
   </main>`
+  refreshJobs()
   const status = document.getElementById('status')!
-  document.getElementById('file')!.addEventListener('change', async (e) => {
-    const file = (e.target as HTMLInputElement).files?.[0]
+  const fileInput = document.getElementById('file') as HTMLInputElement
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0]
     if (!file) return
     status.innerHTML = '<p>讀取 EPUB 中…</p>'
     let book: Book
@@ -125,53 +210,15 @@ function renderNew() {
       }
       est.innerHTML = `約 ${r.inputTokens.toLocaleString()} 個輸入 tokens，預估花費 US$${r.usdLow.toFixed(2)}–${r.usdHigh.toFixed(2)}。
         <div class="row"><button class="btn" id="go">開始整理</button></div>`
-      document.getElementById('go')!.addEventListener('click', () => run(file.name, book))
+      document.getElementById('go')!.addEventListener('click', () => {
+        runJob(file.name, book)
+        fileInput.value = ''
+        status.innerHTML = '<p>已加入「整理中」。可以再上傳下一本，或到書櫃等它完成。</p>'
+      })
     } catch (err) {
       est.innerHTML = `<span class="err">${esc(explainError(err))}</span>`
     }
   })
-}
-
-async function run(fileName: string, book: Book) {
-  const status = document.getElementById('status')!
-  running = new AbortController()
-  const t0 = Date.now()
-  status.innerHTML = `<div class="card"><h2>${esc(book.title)}</h2>
-    <p id="prog">Claude 正在讀整本書，通常需要 1–5 分鐘…</p>
-    <div class="row"><button class="btn ghost" id="stop">取消</button></div></div>`
-  document.getElementById('stop')!.addEventListener('click', () => running?.abort())
-  const prog = document.getElementById('prog')!
-  const tick = setInterval(() => {
-    const s = Math.round((Date.now() - t0) / 1000)
-    if (!prog.dataset.chars) prog.textContent = `Claude 正在讀整本書… 已經過 ${s} 秒`
-  }, 1000)
-  try {
-    const r = await summarize(
-      passcode.get(),
-      book,
-      (c) => {
-        prog.dataset.chars = String(c)
-        prog.textContent = `正在寫摘要… 已產生 ${c.toLocaleString()} 字元`
-      },
-      running.signal,
-    )
-    const saved: SavedBook = {
-      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
-      fileName,
-      createdAt: Date.now(),
-      model: r.model,
-      inputTokens: r.inputTokens,
-      outputTokens: r.outputTokens,
-      digest: { ...r.digest, title: r.digest.title || book.title, author: r.digest.author || book.author },
-    }
-    await books.put(saved)
-    location.hash = `#/book/${saved.id}`
-  } catch (err) {
-    status.innerHTML = `<p class="err">${esc(explainError(err))}</p><p><a class="btn" href="#/new" onclick="location.reload()">重試</a></p>`
-  } finally {
-    clearInterval(tick)
-    running = null
-  }
 }
 
 // ---------- Book ----------
@@ -299,7 +346,6 @@ async function renderBook(id: string) {
 
 // ---------- Router ----------
 function route() {
-  if (running) running.abort()
   const h = location.hash || '#/'
   window.scrollTo(0, 0)
   if (h.startsWith('#/book/')) return renderBook(h.slice(7))
@@ -327,7 +373,7 @@ if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller
   let reloaded = false
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || reloaded || running) return
+    if (!hadController || reloaded || jobsActive()) return
     reloaded = true
     location.reload()
   })

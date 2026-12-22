@@ -76,3 +76,5 @@ li { margin: .3rem 0; }
 .meta { margin-top: 3rem; border-top: 2px solid var(--line); padding-top: .5rem; }
 
 @media print { .bar, .meta { display: none; } details { border: 0; } }
+.job { border-top: 1px solid var(--line); padding: .4rem 0; }
+.job:first-of-type { border-top: 0; }
