@@ -5,7 +5,7 @@ import type { Book } from './epub'
 import { parseBook } from './formats'
 import { estimate, summarize, explainError, checkPasscode, costOf, DEFAULT_SYSTEM, MODELS, preferredModel, modelLabel, type ModelId, type Digest } from './claude'
 import { passcode, books, shareLink, promptSetting, type SavedBook } from './store'
-import { initPaging, pagingSetting } from './paging'
+import { initPaging, pagingSetting, applyFont, fontSetting, FONT_SIZES, type FontSize } from './paging'
 
 const app = document.getElementById('app')!
 
@@ -138,6 +138,7 @@ function renderSettings() {
       <p id="msg" class="small"></p>
     </form>
     <h2>閱讀方式（這台裝置）</h2>
+    <p>字體大小：${FONT_SIZES.map((f) => `<label class="choice inline"><input type="radio" name="font" value="${f.id}" ${fontSetting.get() === f.id ? 'checked' : ''}> ${f.label}</label>`).join('')}</p>
     <label class="choice"><input type="checkbox" id="paging" ${pagingSetting.get() ? 'checked' : ''}> 翻頁模式（適合電子閱讀器）</label>
     <p class="muted small">開啟後一次跳一整個畫面：點螢幕右側或按翻頁鍵到下一頁、點左側回上一頁，底部也有「上一頁／最上面／下一頁」按鈕。只影響這台裝置。</p>
     <h2>預設模型</h2>
@@ -204,6 +205,9 @@ function renderSettings() {
       }
     })
   }
+  app.querySelectorAll<HTMLInputElement>('input[name=font]').forEach((el) =>
+    el.addEventListener('change', () => fontSetting.set(el.value as FontSize)),
+  )
   document.getElementById('paging')?.addEventListener('change', (e) => pagingSetting.set((e.target as HTMLInputElement).checked))
   app.querySelectorAll<HTMLInputElement>('input[name=model]').forEach((el) =>
     el.addEventListener('change', () => preferredModel.set(el.value as ModelId)),
@@ -512,6 +516,7 @@ window.addEventListener('hashchange', (e) => {
   }
   route()
 })
+applyFont()
 route()
 initPaging()
 

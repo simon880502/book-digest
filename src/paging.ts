@@ -115,3 +115,29 @@ export function initPaging() {
   new MutationObserver(() => updateIndicator()).observe(document.getElementById('app')!, { childList: true, subtree: true })
   apply()
 }
+
+// ---------- Font size, per device ----------
+const FONT_KEY = 'book-digest.font'
+export const FONT_SIZES = [
+  { id: 'small', label: '小', px: 16 },
+  { id: 'medium', label: '中', px: 19 },
+  { id: 'large', label: '大', px: 23 },
+] as const
+export type FontSize = (typeof FONT_SIZES)[number]['id']
+
+export const fontSetting = {
+  get: (): FontSize => {
+    const v = localStorage.getItem(FONT_KEY)
+    return FONT_SIZES.some((f) => f.id === v) ? (v as FontSize) : 'medium'
+  },
+  set: (f: FontSize) => {
+    localStorage.setItem(FONT_KEY, f)
+    applyFont()
+  },
+}
+
+export function applyFont() {
+  const f = FONT_SIZES.find((x) => x.id === fontSetting.get())!
+  document.documentElement.style.fontSize = `${f.px}px`
+  updateIndicator()
+}
