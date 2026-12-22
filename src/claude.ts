@@ -73,6 +73,7 @@ const SYSTEM = `你是一位擅長替讀者整理書籍重點的編輯。使用�
 - chapters：依書的實際章節順序，每個正文章節一筆。title 用該章標題（可翻成中文）；summary 寫 3–6 句的章節摘要；key_points 列 2–5 個重點。略過版權頁、目錄、致謝、索引、參考文獻這類非正文段落；很短又屬於同一章的段落可以合併。
 - takeaways：讀者讀完後可以帶走、實際應用的 3–8 點。
 
+如果書是以 PDF 提供，請依 PDF 裡實際的章節標題分章；書名、作者以書中寫的為準。
 只根據書的內容寫，不要捏造書中沒有的例子。`
 
 function client(passcode: string) {
@@ -106,10 +107,16 @@ function bookToPrompt(book: Book): string {
 }
 
 function request(book: Book) {
+  const content: Anthropic.ContentBlockParam[] | string = book.pdfBase64
+    ? [
+        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: book.pdfBase64 } },
+        { type: 'text', text: `檔名：${book.title}\n\n請整理這本書。` },
+      ]
+    : bookToPrompt(book)
   return {
     model: MODEL,
     system: SYSTEM,
-    messages: [{ role: 'user' as const, content: bookToPrompt(book) }],
+    messages: [{ role: 'user' as const, content }],
   }
 }
 

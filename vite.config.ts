@@ -11,9 +11,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon-180x180.png'],
       manifest: {
-        name: '書摘 — EPUB 重點整理',
+        name: '書摘 — 書籍重點整理',
         short_name: '書摘',
-        description: '上傳 EPUB，產生章節摘要與核心概念',
+        description: '上傳 EPUB、TXT、PDF，產生章節摘要與核心概念',
         theme_color: '#ffffff',
         background_color: '#ffffff',
         display: 'standalone',

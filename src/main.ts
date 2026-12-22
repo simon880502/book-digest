@@ -1,7 +1,8 @@
 // AbortController arrived in Chrome 66; the Anthropic SDK needs it.
 import 'abortcontroller-polyfill/dist/polyfill-patch-fetch'
 import './style.css'
-import { parseEpub, type Book } from './epub'
+import type { Book } from './epub'
+import { parseBook } from './formats'
 import { estimate, summarize, explainError, checkPasscode, MODEL, type Digest } from './claude'
 import { passcode, books, shareLink, type SavedBook } from './store'
 
@@ -31,8 +32,8 @@ async function renderLibrary() {
     ${!passcode.get() ? '<p>先到「設定」輸入密碼，就能看到雲端書櫃。</p>' : offline ? '<p class="muted small">目前離線，只顯示這台裝置上的書。</p>' : ''}
     ${
       list.length === 0
-        ? `<p class="muted">還沒有書。到「新增」上傳一本 EPUB，就會產生章節摘要和核心概念。</p>
-           <p><a class="btn" href="#/new">上傳 EPUB</a></p>`
+        ? `<p class="muted">還沒有書。到「新增」上傳一本 EPUB、TXT 或 PDF，就會產生章節摘要和核心概念。</p>
+           <p><a class="btn" href="#/new">上傳書</a></p>`
         : `<ul class="shelf">${list
             .map(
               (b) => `<li><a href="#/book/${b.id}">
@@ -176,10 +177,10 @@ function renderNew() {
   }
   app.innerHTML = `${nav('#/new')}
   <main>
-    <h1>上傳 EPUB</h1>
+    <h1>上傳書</h1>
     <div id="jobs"></div>
-    <label class="drop"><input id="file" type="file" accept=".epub,application/epub+zip">
-      <span>點這裡選擇 EPUB 檔</span></label>
+    <label class="drop"><input id="file" type="file" accept=".epub,.txt,.pdf,application/epub+zip,text/plain,application/pdf">
+      <span>點這裡選擇 EPUB、TXT 或 PDF 檔</span></label>
     <div id="status"></div>
   </main>`
   refreshJobs()
@@ -188,10 +189,10 @@ function renderNew() {
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0]
     if (!file) return
-    status.innerHTML = '<p>讀取 EPUB 中…</p>'
+    status.innerHTML = '<p>讀取檔案中…</p>'
     let book: Book
     try {
-      book = await parseEpub(file)
+      book = await parseBook(file)
     } catch (err) {
       status.innerHTML = `<p class="err">${esc(explainError(err))}</p>`
       return
@@ -199,7 +200,7 @@ function renderNew() {
     const chars = book.chapters.reduce((n, c) => n + c.text.length, 0)
     status.innerHTML = `<div class="card"><h2>${esc(book.title)}</h2>
       <p class="muted">${esc(book.author)}</p>
-      <p>${book.chapters.length} 個段落，約 ${chars.toLocaleString()} 字</p>
+      <p>${book.pdfBase64 ? `PDF，${(file.size / 1024 / 1024).toFixed(1)} MB（章節由 Claude 從 PDF 判斷）` : `${book.chapters.length} 個段落，約 ${chars.toLocaleString()} 字`}</p>
       <p id="est">估算費用中…</p></div>`
     const est = document.getElementById('est')!
     try {

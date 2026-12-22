@@ -1,6 +1,6 @@
 # 書摘 Book Digest
 
-上傳 EPUB，用 Claude 產生繁體中文的全書總覽、核心概念、章節摘要與重點，存在瀏覽器的個人書櫃。PWA，適合電子閱讀器。
+上傳 EPUB、TXT 或 PDF，用 Claude 產生繁體中文的全書總覽、核心概念、章節摘要與重點，存在瀏覽器的個人書櫃。PWA，適合電子閱讀器。
 
 - 線上版：https://book-digest-437.pages.dev
 - API key 存在 Cloudflare Pages 的 secret，瀏覽器只輸入 6 位數密碼；`functions/api` 是代理，檢查密碼後才轉送到 Anthropic。

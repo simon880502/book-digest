@@ -12,6 +12,8 @@ export interface Book {
   title: string
   author: string
   chapters: Chapter[]
+  /** PDFs go to Claude as a document instead of extracted chapters. */
+  pdfBase64?: string
 }
 
 type ZipEntry = { name: string; method: number; compSize: number; offset: number }
