@@ -3,7 +3,7 @@ import 'abortcontroller-polyfill/dist/polyfill-patch-fetch'
 import './style.css'
 import { parseEpub, type Book } from './epub'
 import { estimate, summarize, explainError, checkPasscode, MODEL, type Digest } from './claude'
-import { passcode, books, type SavedBook } from './store'
+import { passcode, books, shareLink, type SavedBook } from './store'
 
 const app = document.getElementById('app')!
 
@@ -223,12 +223,52 @@ async function renderBook(id: string) {
     <footer class="meta">
       <p class="muted small">${esc(b.fileName)} · ${fmtDate(b.createdAt)} · ${esc(b.model)} · ${b.inputTokens.toLocaleString()} in / ${b.outputTokens.toLocaleString()} out tokens</p>
       <div class="row">
+        <button class="btn ghost" id="share">分享連結</button>
         <button class="btn ghost" id="expand">全部展開</button>
         <button class="btn ghost" id="export">匯出 HTML</button>
         <button class="btn ghost" id="del">刪除</button>
       </div>
+      <div id="sharebox"></div>
     </footer>
   </main>`
+  const sharebox = document.getElementById('sharebox')!
+  const showShare = (url: string | null) => {
+    if (!url) { sharebox.innerHTML = ''; return }
+    sharebox.innerHTML = `<div class="card"><p>任何拿到這個連結的人都能看這本書摘（不用密碼，只能看）：</p>
+      <input id="shareurl" type="text" readonly value="${esc(url)}">
+      <div class="row"><button class="btn" id="copy">複製連結</button><button class="btn ghost" id="unshare">停止分享</button></div>
+      <p id="sharemsg" class="small"></p></div>`
+    const input = document.getElementById('shareurl') as HTMLInputElement
+    const msg = document.getElementById('sharemsg')!
+    document.getElementById('copy')!.addEventListener('click', async () => {
+      input.select()
+      try {
+        if (navigator.clipboard) await navigator.clipboard.writeText(url)
+        else document.execCommand('copy')
+        msg.textContent = '已複製。'
+      } catch {
+        msg.textContent = '請長按上面的連結手動複製。'
+      }
+    })
+    document.getElementById('unshare')!.addEventListener('click', async () => {
+      if (!confirm('停止分享後，這個連結就打不開了。確定？')) return
+      try {
+        await shareLink.remove(b!.id)
+        showShare(null)
+      } catch {
+        msg.textContent = '連不上雲端，沒有停止分享。'
+      }
+    })
+  }
+  shareLink.get(b.id).then(showShare).catch(() => {})
+  document.getElementById('share')!.addEventListener('click', async () => {
+    sharebox.innerHTML = '<p class="small">產生連結中…</p>'
+    try {
+      showShare(await shareLink.create(b!.id))
+    } catch (err) {
+      sharebox.innerHTML = `<p class="err">${esc(err instanceof Error && !/雲端書櫃錯誤/.test(err.message) ? err.message : '連不上雲端，請稍後再試。')}</p>`
+    }
+  })
   document.getElementById('expand')!.addEventListener('click', () => {
     app.querySelectorAll('details').forEach((d) => (d.open = true))
   })

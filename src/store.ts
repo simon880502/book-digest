@@ -134,3 +134,18 @@ export const books = {
     await local.remove(id)
   },
 }
+
+/** Public read-only link for one book. */
+export const shareLink = {
+  async get(id: string): Promise<string | null> {
+    return (await (await cloud(`/${id}/share`)).json()).url ?? null
+  },
+  async create(id: string): Promise<string> {
+    const r = await cloud(`/${id}/share`, { method: 'POST' })
+    if (r.status === 404) throw new Error('這本書還沒同步到雲端，請連上網路後到書櫃按「立即同步」再試。')
+    return (await r.json()).url
+  },
+  async remove(id: string): Promise<void> {
+    await cloud(`/${id}/share`, { method: 'DELETE' })
+  },
+}

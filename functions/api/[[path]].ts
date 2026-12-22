@@ -109,7 +109,10 @@ const MAX_BOOK_BYTES = 2_000_000
 const ok = (data: unknown) =>
   new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
 
-async function books(request: Request, env: Env, id: string): Promise<Response> {
+async function books(request: Request, env: Env, rest: string): Promise<Response> {
+  const [id, sub] = rest.split('/')
+  if (sub === 'share' && ID.test(id)) return share(request, env, id)
+  if (sub !== undefined) return json(404, '不支援的路徑')
   if (!id) {
     if (request.method !== 'GET') return json(405, '不支援的方法')
     const items: unknown[] = []
@@ -129,7 +132,7 @@ async function books(request: Request, env: Env, id: string): Promise<Response> 
     return v ? new Response(v, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }) : json(404, '找不到這本書')
   }
   if (request.method === 'DELETE') {
-    await env.GUARD.delete(key)
+    await Promise.all([env.GUARD.delete(key), unshare(env, id)])
     return ok({ deleted: id })
   }
   if (request.method === 'PUT') {
@@ -147,6 +150,42 @@ async function books(request: Request, env: Env, id: string): Promise<Response> 
       },
     })
     return ok({ saved: id })
+  }
+  return json(405, '不支援的方法')
+}
+
+// ---------- Share links: share:<token> -> book id, sharefor:<id> -> token ----------
+// The token is 128 random bits, so a link can't be guessed; /s/<token> shows the
+// book read-only without the passcode (functions/s/[token].ts).
+
+function newToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function unshare(env: Env, id: string): Promise<void> {
+  const token = await env.GUARD.get(`sharefor:${id}`)
+  if (token) await Promise.all([env.GUARD.delete(`share:${token}`), env.GUARD.delete(`sharefor:${id}`)])
+}
+
+async function share(request: Request, env: Env, id: string): Promise<Response> {
+  const origin = new URL(request.url).origin
+  if (request.method === 'GET') {
+    const token = await env.GUARD.get(`sharefor:${id}`)
+    return ok({ url: token ? `${origin}/s/${token}` : null })
+  }
+  if (request.method === 'POST') {
+    if (!(await env.GUARD.get(`book:${id}`))) return json(404, '找不到這本書（可能還沒同步到雲端）')
+    let token = await env.GUARD.get(`sharefor:${id}`)
+    if (!token) {
+      token = newToken()
+      await Promise.all([env.GUARD.put(`share:${token}`, id), env.GUARD.put(`sharefor:${id}`, token)])
+    }
+    return ok({ url: `${origin}/s/${token}` })
+  }
+  if (request.method === 'DELETE') {
+    await unshare(env, id)
+    return ok({ url: null })
   }
   return json(405, '不支援的方法')
 }
