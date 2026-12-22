@@ -93,7 +93,7 @@ const SCHEMA = {
   },
 }
 
-const SYSTEM = `你是一位擅長替讀者整理書籍重點的編輯。使用者會給你一整本書的全文，依章節分段。
+export const DEFAULT_SYSTEM = `你是一位擅長替讀者整理書籍重點的編輯。使用者會給你一整本書的全文，依章節分段。
 請用「繁體中文（台灣用語）」撰寫，即使原書是英文或其他語言也一樣；專有名詞第一次出現時可在括號附上原文。
 
 要產出的內容：
@@ -136,7 +136,7 @@ function bookToPrompt(book: Book): string {
   return `書名：${book.title}\n作者：${book.author || '（未知）'}\n\n<book>\n${parts.join('\n\n')}\n</book>\n\n請整理這本書。`
 }
 
-function request(book: Book, model: ModelId) {
+function request(book: Book, model: ModelId, system: string) {
   const content: Anthropic.ContentBlockParam[] | string = book.pdfBase64
     ? [
         { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: book.pdfBase64 } },
@@ -145,7 +145,7 @@ function request(book: Book, model: ModelId) {
     : bookToPrompt(book)
   return {
     model,
-    system: SYSTEM,
+    system,
     messages: [{ role: 'user' as const, content }],
   }
 }
@@ -157,8 +157,8 @@ export interface Estimate {
   usdHigh: number
 }
 
-export async function estimate(passcode: string, book: Book, model: ModelId): Promise<Estimate> {
-  const { input_tokens } = await client(passcode).messages.countTokens(request(book, model))
+export async function estimate(passcode: string, book: Book, model: ModelId, system: string): Promise<Estimate> {
+  const { input_tokens } = await client(passcode).messages.countTokens(request(book, model, system))
   return {
     inputTokens: input_tokens,
     tooLong: input_tokens > CONTEXT_LIMIT - MAX_OUTPUT,
@@ -179,12 +179,13 @@ export async function summarize(
   passcode: string,
   book: Book,
   model: ModelId,
+  system: string,
   onProgress: (chars: number) => void,
   signal?: AbortSignal,
 ): Promise<RunResult> {
   const stream = client(passcode).beta.messages.stream(
     {
-      ...request(book, model),
+      ...request(book, model, system),
       max_tokens: MAX_OUTPUT,
       output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
       betas: ['server-side-fallback-2026-07-01'],

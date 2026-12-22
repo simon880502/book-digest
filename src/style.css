@@ -83,3 +83,5 @@ table.costs th, table.costs td { text-align: left; padding: .45rem .3rem; border
 table.costs td:last-child, table.costs th:last-child { text-align: right; white-space: nowrap; }
 .choice { display: block; padding: .35rem 0; }
 .choice input { margin-right: .4rem; }
+.badge { display: inline-block; font-size: .75rem; font-weight: normal; border: 1px solid var(--line); border-radius: 4px; padding: 0 .35rem; line-height: 1.5; vertical-align: middle; }
+textarea { display: block; width: 100%; font: inherit; font-size: .9rem; line-height: 1.6; padding: .6rem; border: 2px solid var(--line); border-radius: 6px; }

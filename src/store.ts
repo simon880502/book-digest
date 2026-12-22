@@ -155,3 +155,24 @@ export const shareLink = {
     await cloud(`/${id}/share`, { method: 'DELETE' })
   },
 }
+
+/** The system prompt, shared by every device in the cloud; null means the built-in default. */
+export const promptSetting = {
+  async get(): Promise<string | null> {
+    const r = await fetch('/api/settings/prompt', { headers: { 'x-app-passcode': passcode.get() }, cache: 'no-store' })
+    if (!r.ok) throw new Error(`讀取 prompt 失敗（${r.status}）`)
+    return (await r.json()).prompt ?? null
+  },
+  async set(prompt: string): Promise<void> {
+    const r = await fetch('/api/settings/prompt', {
+      method: 'PUT',
+      headers: { 'x-app-passcode': passcode.get(), 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt }),
+    })
+    if (!r.ok) throw new Error(`儲存失敗（${r.status}）`)
+  },
+  async reset(): Promise<void> {
+    const r = await fetch('/api/settings/prompt', { method: 'DELETE', headers: { 'x-app-passcode': passcode.get() } })
+    if (!r.ok) throw new Error(`恢復失敗（${r.status}）`)
+  },
+}

@@ -80,6 +80,7 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
   const path = (params.path ?? []).join('/')
   if (path === 'check') return json(200, 'ok')
   if (path === 'books' || path.startsWith('books/')) return books(request, env, path.slice(6))
+  if (path === 'settings/prompt') return promptSetting(request, env)
   if (request.method !== 'POST' || !ALLOWED.has(path)) return json(404, '不支援的路徑')
 
   const headers = new Headers({ 'x-api-key': env.ANTHROPIC_API_KEY })
@@ -123,7 +124,26 @@ async function books(request: Request, env: Env, rest: string): Promise<Response
     let cursor: string | undefined
     do {
       const page = await env.GUARD.list({ prefix: 'book:', cursor })
-      for (const k of page.keys) items.push({ id: k.name.slice(5), ...(k.metadata as object) })
+      for (const k of page.keys) {
+        let meta = (k.metadata ?? {}) as Record<string, unknown>
+        if (!meta.model) {
+          // Saved before the model was kept in the list: read it once and store it alongside.
+          const raw = await env.GUARD.get(k.name)
+          if (raw) {
+            const b = JSON.parse(raw) as { model?: string; createdAt?: number; digest?: { title?: string; author?: string; one_liner?: string } }
+            meta = {
+              ...meta,
+              model: String(b.model ?? '').slice(0, 40),
+              createdAt: meta.createdAt ?? b.createdAt ?? 0,
+              title: meta.title ?? String(b.digest?.title ?? '').slice(0, 80),
+              author: meta.author ?? String(b.digest?.author ?? '').slice(0, 40),
+              one_liner: meta.one_liner ?? String(b.digest?.one_liner ?? '').slice(0, 120),
+            }
+            await env.GUARD.put(k.name, raw, { metadata: meta })
+          }
+        }
+        items.push({ id: k.name.slice(5), ...meta })
+      }
       cursor = page.list_complete ? undefined : page.cursor
     } while (cursor)
     return ok(items)
@@ -200,6 +220,27 @@ async function share(request: Request, env: Env, id: string): Promise<Response> 
   if (request.method === 'DELETE') {
     await unshare(env, id)
     return ok({ url: null })
+  }
+  return json(405, '不支援的方法')
+}
+
+// ---------- Editable system prompt (empty = use the one built into the app) ----------
+const MAX_PROMPT_CHARS = 20_000
+
+async function promptSetting(request: Request, env: Env): Promise<Response> {
+  if (request.method === 'GET') return ok({ prompt: await env.GUARD.get('settings:prompt') })
+  if (request.method === 'DELETE') {
+    await env.GUARD.delete('settings:prompt')
+    return ok({ prompt: null })
+  }
+  if (request.method === 'PUT') {
+    let body: { prompt?: unknown }
+    try { body = await request.json() } catch { return json(400, '不是有效的 JSON') }
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+    if (!prompt) return json(400, 'prompt 不能是空的')
+    if (prompt.length > MAX_PROMPT_CHARS) return json(413, 'prompt 太長')
+    await env.GUARD.put('settings:prompt', prompt)
+    return ok({ prompt })
   }
   return json(405, '不支援的方法')
 }

@@ -3,8 +3,8 @@ import 'abortcontroller-polyfill/dist/polyfill-patch-fetch'
 import './style.css'
 import type { Book } from './epub'
 import { parseBook } from './formats'
-import { estimate, summarize, explainError, checkPasscode, costOf, MODELS, preferredModel, modelLabel, type ModelId, type Digest } from './claude'
-import { passcode, books, shareLink, type SavedBook } from './store'
+import { estimate, summarize, explainError, checkPasscode, costOf, DEFAULT_SYSTEM, MODELS, preferredModel, modelLabel, type ModelId, type Digest } from './claude'
+import { passcode, books, shareLink, promptSetting, type SavedBook } from './store'
 
 const app = document.getElementById('app')!
 
@@ -39,7 +39,7 @@ async function renderLibrary() {
         : `<ul class="shelf">${list
             .map(
               (b) => `<li><a href="#/book/${b.id}">
-                <strong>${esc(b.title)}</strong>
+                <strong>${esc(b.title)}${b.model ? ` <span class="badge">${esc(modelLabel(b.model))}</span>` : ''}</strong>
                 <span class="muted">${esc(b.author)}${b.author ? ' · ' : ''}${fmtDate(b.createdAt)}</span>
                 <span>${esc(b.one_liner)}</span></a></li>`,
             )
@@ -139,6 +139,11 @@ function renderSettings() {
     <h2>預設模型</h2>
     <p>${MODELS.map((m) => `<label class="choice"><input type="radio" name="model" value="${m.id}" ${preferredModel.get() === m.id ? 'checked' : ''}> ${m.label}</label>`).join('')}</p>
     <p class="muted small">上傳時也可以針對單本改用另一個模型。</p>
+    ${has ? `<h2>整理用的 prompt</h2>
+    <p class="muted small">所有裝置共用。輸出的欄位（one_liner、overview、core_concepts、chapters、takeaways）是固定的，改寫時請保留對這些欄位的說明。改了只影響之後整理的書。</p>
+    <textarea id="prompt" rows="16">載入中…</textarea>
+    <div class="row"><button class="btn" type="button" id="psave">儲存 prompt</button><button class="btn ghost" type="button" id="preset">恢復預設</button></div>
+    <p id="pmsg" class="small"></p>` : ''}
     <p class="muted small">版本：${__BUILD__}</p>
   </main>`
   const msg = document.getElementById('msg')!
@@ -160,6 +165,41 @@ function renderSettings() {
     passcode.clear()
     renderSettings()
   })
+  const ta = document.getElementById('prompt') as HTMLTextAreaElement | null
+  if (ta) {
+    const pmsg = document.getElementById('pmsg')!
+    let custom = false
+    promptSetting
+      .get()
+      .then((p) => {
+        custom = p !== null
+        ta.value = p ?? DEFAULT_SYSTEM
+        pmsg.textContent = custom ? '目前使用自訂 prompt。' : '目前使用預設 prompt。'
+      })
+      .catch(() => {
+        ta.value = DEFAULT_SYSTEM
+        pmsg.textContent = '連不上雲端，顯示的是預設 prompt。'
+      })
+    document.getElementById('psave')!.addEventListener('click', async () => {
+      pmsg.textContent = '儲存中…'
+      try {
+        await promptSetting.set(ta.value)
+        pmsg.textContent = '已儲存，之後整理的書會用這個 prompt。'
+      } catch (e) {
+        pmsg.textContent = e instanceof Error ? e.message : '儲存失敗'
+      }
+    })
+    document.getElementById('preset')!.addEventListener('click', async () => {
+      if (!confirm('確定恢復成預設 prompt？目前的自訂內容會被清掉。')) return
+      try {
+        await promptSetting.reset()
+        ta.value = DEFAULT_SYSTEM
+        pmsg.textContent = '已恢復預設。'
+      } catch (e) {
+        pmsg.textContent = e instanceof Error ? e.message : '恢復失敗'
+      }
+    })
+  }
   app.querySelectorAll<HTMLInputElement>('input[name=model]').forEach((el) =>
     el.addEventListener('change', () => preferredModel.set(el.value as ModelId)),
   )
@@ -221,12 +261,12 @@ window.addEventListener('beforeunload', (e) => {
   }
 })
 
-async function runJob(fileName: string, book: Book, model: ModelId) {
+async function runJob(fileName: string, book: Book, model: ModelId, system: string) {
   const job: Job = { id: ++jobSeq, title: `${book.title}（${modelLabel(model)}）`, started: Date.now(), chars: 0, controller: new AbortController() }
   jobs.push(job)
   refreshJobs()
   try {
-    const r = await summarize(passcode.get(), book, model, (c) => { job.chars = c }, job.controller.signal)
+    const r = await summarize(passcode.get(), book, model, system, (c) => { job.chars = c }, job.controller.signal)
     const saved: SavedBook = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
       fileName,
@@ -284,10 +324,16 @@ function renderNew() {
       <p id="est">估算費用中…</p></div>`
     const est = document.getElementById('est')!
     let model = preferredModel.get()
+    let system = DEFAULT_SYSTEM
+    try {
+      system = (await promptSetting.get()) ?? DEFAULT_SYSTEM
+    } catch {
+      // offline: the estimate below will report the connection problem
+    }
     const showEstimate = async () => {
       est.innerHTML = '估算費用中…'
       try {
-        const r = await estimate(passcode.get(), book, model)
+        const r = await estimate(passcode.get(), book, model, system)
         if (r.tooLong) {
           est.innerHTML = `<span class="err">這本書約 ${r.inputTokens.toLocaleString()} tokens，超過模型一次能讀的長度，目前無法處理。</span>`
           return
@@ -302,7 +348,7 @@ function renderNew() {
           }),
         )
         document.getElementById('go')!.addEventListener('click', () => {
-          runJob(file.name, book, model)
+          runJob(file.name, book, model, system)
           fileInput.value = ''
           status.innerHTML = '<p>已加入「整理中」。可以再上傳下一本，或到書櫃等它完成。</p>'
         })
@@ -359,6 +405,7 @@ async function renderBook(id: string) {
   if (!b) { location.hash = '#/'; return }
   app.innerHTML = `${nav('')}
   <main>
+    <p class="small"><span class="badge">${esc(modelLabel(b.model))}</span> 整理</p>
     ${digestHtml(b.digest)}
     <footer class="meta">
       <p class="muted small">${esc(b.fileName)} · ${fmtDate(b.createdAt)} · ${esc(b.model)} · ${b.inputTokens.toLocaleString()} in / ${b.outputTokens.toLocaleString()} out tokens · 花費 ${usd(b.costUsd ?? costOf(b.model, b.inputTokens, b.outputTokens))}</p>
