@@ -155,12 +155,20 @@ async function books(request: Request, env: Env, rest: string): Promise<Response
 }
 
 // ---------- Share links: share:<token> -> book id, sharefor:<id> -> token ----------
-// The token is 128 random bits, so a link can't be guessed; /s/<token> shows the
+// The token is 10 random base62 characters (~60 bits), so a link can't be guessed; /s/<token> shows the
 // book read-only without the passcode (functions/s/[token].ts).
 
+const ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+
 function newToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  // 10 characters from 62 → about 8×10^17 possible links. Rejection sampling keeps it uniform.
+  let out = ''
+  while (out.length < 10) {
+    for (const b of crypto.getRandomValues(new Uint8Array(16))) {
+      if (b < 248 && out.length < 10) out += ALPHABET[b % 62]
+    }
+  }
+  return out
 }
 
 async function unshare(env: Env, id: string): Promise<void> {

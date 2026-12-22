@@ -65,7 +65,8 @@ ${d.author ? `<p class="muted">${esc(d.author)}</p>` : ''}
 
 export async function onRequestGet({ env, params }: { env: Env; params: { token: string } }): Promise<Response> {
   const gone = () => page('連結已失效', '<h1>這個分享連結已失效</h1><p class="muted">分享者可能已經停止分享或刪除了這本書。</p>', 404)
-  if (!/^[0-9a-f]{32}$/.test(params.token)) return gone()
+  // Short base62 tokens, plus the 32-hex ones from before so old links keep working.
+  if (!/^([0-9A-Za-z]{10}|[0-9a-f]{32})$/.test(params.token)) return gone()
   const id = await env.GUARD.get(`share:${params.token}`)
   if (!id) return gone()
   const raw = await env.GUARD.get(`book:${id}`)
