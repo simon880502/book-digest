@@ -1,0 +1,179 @@
+import Anthropic from '@anthropic-ai/sdk'
+import type { Book } from './epub'
+
+export const MODEL = 'claude-opus-5-5'
+const INPUT_USD_PER_MTOK = 4
+const OUTPUT_USD_PER_MTOK = 20
+const CONTEXT_LIMIT = 1_000_000
+const MAX_OUTPUT = 64_000
+
+export interface Concept {
+  name: string
+  explanation: string
+  why_it_matters: string
+  example: string
+}
+
+export interface ChapterSummary {
+  title: string
+  summary: string
+  key_points: string[]
+}
+
+export interface Digest {
+  title: string
+  author: string
+  one_liner: string
+  overview: string
+  core_concepts: Concept[]
+  chapters: ChapterSummary[]
+  takeaways: string[]
+}
+
+const str = { type: 'string' }
+const strArr = { type: 'array', items: str }
+const SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title', 'author', 'one_liner', 'overview', 'core_concepts', 'chapters', 'takeaways'],
+  properties: {
+    title: str,
+    author: str,
+    one_liner: str,
+    overview: str,
+    core_concepts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'explanation', 'why_it_matters', 'example'],
+        properties: { name: str, explanation: str, why_it_matters: str, example: str },
+      },
+    },
+    chapters: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['title', 'summary', 'key_points'],
+        properties: { title: str, summary: str, key_points: strArr },
+      },
+    },
+    takeaways: strArr,
+  },
+}
+
+const SYSTEM = `你是一位擅長替讀者整理書籍重點的編輯。使用者會給你一整本書的全文，依章節分段。
+請用「繁體中文（台灣用語）」撰寫，即使原書是英文或其他語言也一樣；專有名詞第一次出現時可在括號附上原文。
+
+要產出的內容：
+- one_liner：一句話說出這本書在講什麼。
+- overview：200–400 字的全書總覽，說明作者的核心主張與整體脈絡。
+- core_concepts：全書最重要的 5–12 個核心概念。每個概念寫清楚：是什麼（explanation）、為什麼重要（why_it_matters）、書中的具體例子或應用（example）。
+- chapters：依書的實際章節順序，每個正文章節一筆。title 用該章標題（可翻成中文）；summary 寫 3–6 句的章節摘要；key_points 列 2–5 個重點。略過版權頁、目錄、致謝、索引、參考文獻這類非正文段落；很短又屬於同一章的段落可以合併。
+- takeaways：讀者讀完後可以帶走、實際應用的 3–8 點。
+
+只根據書的內容寫，不要捏造書中沒有的例子。`
+
+function client(apiKey: string) {
+  // The key belongs to the person using this page and is sent straight from their browser to Anthropic.
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true })
+}
+
+function bookToPrompt(book: Book): string {
+  const parts = book.chapters.map(
+    (c, i) => `<section index="${i + 1}" title="${c.title.replace(/"/g, "'")}">\n${c.text}\n</section>`,
+  )
+  return `書名：${book.title}\n作者：${book.author || '（未知）'}\n\n<book>\n${parts.join('\n\n')}\n</book>\n\n請整理這本書。`
+}
+
+function request(book: Book) {
+  return {
+    model: MODEL,
+    system: SYSTEM,
+    messages: [{ role: 'user' as const, content: bookToPrompt(book) }],
+  }
+}
+
+export interface Estimate {
+  inputTokens: number
+  tooLong: boolean
+  usdLow: number
+  usdHigh: number
+}
+
+export async function estimate(apiKey: string, book: Book): Promise<Estimate> {
+  const { input_tokens } = await client(apiKey).messages.countTokens(request(book))
+  const inCost = (input_tokens / 1e6) * INPUT_USD_PER_MTOK
+  return {
+    inputTokens: input_tokens,
+    tooLong: input_tokens > CONTEXT_LIMIT - MAX_OUTPUT,
+    // Output (with thinking) for a digest is usually 8k–30k tokens.
+    usdLow: inCost + (8_000 / 1e6) * OUTPUT_USD_PER_MTOK,
+    usdHigh: inCost + (30_000 / 1e6) * OUTPUT_USD_PER_MTOK,
+  }
+}
+
+export interface RunResult {
+  digest: Digest
+  inputTokens: number
+  outputTokens: number
+  model: string
+}
+
+export async function summarize(
+  apiKey: string,
+  book: Book,
+  onProgress: (chars: number) => void,
+  signal?: AbortSignal,
+): Promise<RunResult> {
+  const stream = client(apiKey).beta.messages.stream(
+    {
+      ...request(book),
+      max_tokens: MAX_OUTPUT,
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+    },
+    { signal },
+  )
+  let chars = 0
+  stream.on('text', (t) => {
+    chars += t.length
+    onProgress(chars)
+  })
+  const msg = await stream.finalMessage()
+
+  if (msg.stop_reason === 'refusal') {
+    throw new Error('Claude 拒絕處理這本書的內容。')
+  }
+  if (msg.stop_reason === 'max_tokens') {
+    throw new Error('輸出超過長度上限，摘要被截斷了。')
+  }
+  const text = msg.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('')
+  let digest: Digest
+  try {
+    digest = JSON.parse(text) as Digest
+  } catch {
+    throw new Error('回傳的內容不是有效的 JSON。')
+  }
+  return {
+    digest,
+    inputTokens: msg.usage.input_tokens,
+    outputTokens: msg.usage.output_tokens,
+    model: msg.model,
+  }
+}
+
+export function explainError(e: unknown): string {
+  if (e instanceof Anthropic.AuthenticationError) return 'API key 無效，請到「設定」重新輸入。'
+  if (e instanceof Anthropic.PermissionDeniedError) return '這把 API key 沒有權限使用這個模型。'
+  if (e instanceof Anthropic.PaymentRequiredError) return 'API 帳戶餘額不足，請到 Anthropic Console 儲值。'
+  if (e instanceof Anthropic.OverloadedError) return 'Anthropic 目前忙碌，請稍後再試。'
+  if (e instanceof Anthropic.RateLimitError) return '請求太頻繁或額度不足，稍後再試。'
+  if (e instanceof Anthropic.BadRequestError) return `請求被拒絕：${e.message}`
+  if (e instanceof Anthropic.APIUserAbortError) return '已取消。'
+  if (e instanceof Anthropic.APIConnectionError) return '連不上 Anthropic，請檢查網路。'
+  if (e instanceof Anthropic.APIError) return `API 錯誤（${e.status}）：${e.message}`
+  return e instanceof Error ? e.message : String(e)
+}

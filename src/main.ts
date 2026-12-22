@@ -1,0 +1,256 @@
+import './style.css'
+import { parseEpub, type Book } from './epub'
+import { estimate, summarize, explainError, MODEL, type Digest } from './claude'
+import { apiKey, books, type SavedBook } from './store'
+
+const app = document.getElementById('app')!
+
+const esc = (s: unknown) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+
+const fmtDate = (t: number) => new Date(t).toLocaleDateString('zh-TW', { year: 'numeric', month: 'short', day: 'numeric' })
+
+function nav(active: string) {
+  const link = (href: string, label: string) =>
+    `<a href="${href}" class="${active === href ? 'on' : ''}">${label}</a>`
+  return `<header class="bar"><a class="brand" href="#/">書摘</a><nav>${link('#/', '書櫃')}${link('#/new', '新增')}${link('#/settings', '設定')}</nav></header>`
+}
+
+// ---------- Library ----------
+async function renderLibrary() {
+  const list = await books.all()
+  app.innerHTML = `${nav('#/')}
+  <main>
+    <h1>我的書櫃</h1>
+    ${
+      list.length === 0
+        ? `<p class="muted">還沒有書。到「新增」上傳一本 EPUB，就會產生章節摘要和核心概念。</p>
+           <p><a class="btn" href="#/new">上傳 EPUB</a></p>`
+        : `<ul class="shelf">${list
+            .map(
+              (b) => `<li><a href="#/book/${b.id}">
+                <strong>${esc(b.digest.title)}</strong>
+                <span class="muted">${esc(b.digest.author)}${b.digest.author ? ' · ' : ''}${fmtDate(b.createdAt)}</span>
+                <span>${esc(b.digest.one_liner)}</span></a></li>`,
+            )
+            .join('')}</ul>`
+    }
+  </main>`
+}
+
+// ---------- Settings ----------
+function renderSettings() {
+  const k = apiKey.get()
+  app.innerHTML = `${nav('#/settings')}
+  <main>
+    <h1>設定</h1>
+    <form id="f" class="stack">
+      <label>Anthropic API key
+        <input id="k" type="password" autocomplete="off" placeholder="sk-ant-..." value="${esc(k)}">
+      </label>
+      <p class="muted small">key 只存在這台裝置的瀏覽器裡，呼叫時直接從瀏覽器送到 Anthropic（api.anthropic.com），不經過其他伺服器。</p>
+      <div class="row"><button class="btn" type="submit">儲存</button>
+      ${k ? '<button class="btn ghost" type="button" id="clr">清除 key</button>' : ''}</div>
+      <p id="msg" class="small"></p>
+    </form>
+    <p class="muted small">模型：${MODEL}</p>
+  </main>`
+  const msg = document.getElementById('msg')!
+  document.getElementById('f')!.addEventListener('submit', (e) => {
+    e.preventDefault()
+    const v = (document.getElementById('k') as HTMLInputElement).value
+    if (!v.trim()) { msg.textContent = '請輸入 key。'; return }
+    apiKey.set(v)
+    msg.textContent = '已儲存。'
+  })
+  document.getElementById('clr')?.addEventListener('click', () => {
+    apiKey.clear()
+    renderSettings()
+  })
+}
+
+// ---------- New ----------
+let running: AbortController | null = null
+
+function renderNew() {
+  if (!apiKey.get()) {
+    app.innerHTML = `${nav('#/new')}<main><h1>新增</h1>
+      <p>先到「設定」輸入你的 Anthropic API key。</p><p><a class="btn" href="#/settings">前往設定</a></p></main>`
+    return
+  }
+  app.innerHTML = `${nav('#/new')}
+  <main>
+    <h1>上傳 EPUB</h1>
+    <label class="drop"><input id="file" type="file" accept=".epub,application/epub+zip">
+      <span>點這裡選擇 EPUB 檔</span></label>
+    <div id="status"></div>
+  </main>`
+  const status = document.getElementById('status')!
+  document.getElementById('file')!.addEventListener('change', async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0]
+    if (!file) return
+    status.innerHTML = '<p>讀取 EPUB 中…</p>'
+    let book: Book
+    try {
+      book = await parseEpub(file)
+    } catch (err) {
+      status.innerHTML = `<p class="err">${esc(explainError(err))}</p>`
+      return
+    }
+    const chars = book.chapters.reduce((n, c) => n + c.text.length, 0)
+    status.innerHTML = `<div class="card"><h2>${esc(book.title)}</h2>
+      <p class="muted">${esc(book.author)}</p>
+      <p>${book.chapters.length} 個段落，約 ${chars.toLocaleString()} 字</p>
+      <p id="est">估算費用中…</p></div>`
+    const est = document.getElementById('est')!
+    try {
+      const r = await estimate(apiKey.get(), book)
+      if (r.tooLong) {
+        est.innerHTML = `<span class="err">這本書約 ${r.inputTokens.toLocaleString()} tokens，超過模型一次能讀的長度，目前無法處理。</span>`
+        return
+      }
+      est.innerHTML = `約 ${r.inputTokens.toLocaleString()} 個輸入 tokens，預估花費 US$${r.usdLow.toFixed(2)}–${r.usdHigh.toFixed(2)}。
+        <div class="row"><button class="btn" id="go">開始整理</button></div>`
+      document.getElementById('go')!.addEventListener('click', () => run(file.name, book))
+    } catch (err) {
+      est.innerHTML = `<span class="err">${esc(explainError(err))}</span>`
+    }
+  })
+}
+
+async function run(fileName: string, book: Book) {
+  const status = document.getElementById('status')!
+  running = new AbortController()
+  const t0 = Date.now()
+  status.innerHTML = `<div class="card"><h2>${esc(book.title)}</h2>
+    <p id="prog">Claude 正在讀整本書，通常需要 1–5 分鐘…</p>
+    <div class="row"><button class="btn ghost" id="stop">取消</button></div></div>`
+  document.getElementById('stop')!.addEventListener('click', () => running?.abort())
+  const prog = document.getElementById('prog')!
+  const tick = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000)
+    if (!prog.dataset.chars) prog.textContent = `Claude 正在讀整本書… 已經過 ${s} 秒`
+  }, 1000)
+  try {
+    const r = await summarize(
+      apiKey.get(),
+      book,
+      (c) => {
+        prog.dataset.chars = String(c)
+        prog.textContent = `正在寫摘要… 已產生 ${c.toLocaleString()} 字元`
+      },
+      running.signal,
+    )
+    const saved: SavedBook = {
+      id: crypto.randomUUID(),
+      fileName,
+      createdAt: Date.now(),
+      model: r.model,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+      digest: { ...r.digest, title: r.digest.title || book.title, author: r.digest.author || book.author },
+    }
+    await books.put(saved)
+    location.hash = `#/book/${saved.id}`
+  } catch (err) {
+    status.innerHTML = `<p class="err">${esc(explainError(err))}</p><p><a class="btn" href="#/new" onclick="location.reload()">重試</a></p>`
+  } finally {
+    clearInterval(tick)
+    running = null
+  }
+}
+
+// ---------- Book ----------
+function digestHtml(d: Digest): string {
+  return `
+  <article class="digest">
+    <h1>${esc(d.title)}</h1>
+    ${d.author ? `<p class="muted">${esc(d.author)}</p>` : ''}
+    <p class="lede">${esc(d.one_liner)}</p>
+    <nav class="toc">
+      <a href="#ov">總覽</a> · <a href="#cc">核心概念</a> · <a href="#ch">章節摘要</a> · <a href="#tk">帶走的重點</a>
+    </nav>
+    <section id="ov"><h2>總覽</h2>${d.overview.split(/\n+/).map((p) => `<p>${esc(p)}</p>`).join('')}</section>
+    <section id="cc"><h2>核心概念</h2>
+      ${d.core_concepts
+        .map(
+          (c, i) => `<div class="concept"><h3>${i + 1}. ${esc(c.name)}</h3>
+          <p>${esc(c.explanation)}</p>
+          <p><b>為什麼重要：</b>${esc(c.why_it_matters)}</p>
+          <p><b>書中例子：</b>${esc(c.example)}</p></div>`,
+        )
+        .join('')}
+    </section>
+    <section id="ch"><h2>章節摘要</h2>
+      ${d.chapters
+        .map(
+          (c) => `<details><summary>${esc(c.title)}</summary>
+          <p>${esc(c.summary)}</p>
+          <ul>${c.key_points.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></details>`,
+        )
+        .join('')}
+    </section>
+    <section id="tk"><h2>帶走的重點</h2><ol>${d.takeaways.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>
+  </article>`
+}
+
+async function renderBook(id: string) {
+  const b = await books.get(id)
+  if (!b) { location.hash = '#/'; return }
+  app.innerHTML = `${nav('')}
+  <main>
+    ${digestHtml(b.digest)}
+    <footer class="meta">
+      <p class="muted small">${esc(b.fileName)} · ${fmtDate(b.createdAt)} · ${esc(b.model)} · ${b.inputTokens.toLocaleString()} in / ${b.outputTokens.toLocaleString()} out tokens</p>
+      <div class="row">
+        <button class="btn ghost" id="expand">全部展開</button>
+        <button class="btn ghost" id="export">匯出 HTML</button>
+        <button class="btn ghost" id="del">刪除</button>
+      </div>
+    </footer>
+  </main>`
+  document.getElementById('expand')!.addEventListener('click', () => {
+    app.querySelectorAll('details').forEach((d) => (d.open = true))
+  })
+  document.getElementById('export')!.addEventListener('click', () => {
+    const css = [...document.styleSheets]
+      .map((s) => { try { return [...s.cssRules].map((r) => r.cssText).join('\n') } catch { return '' } })
+      .join('\n')
+    const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(b.digest.title)} — 書摘</title>
+<style>${css}</style></head><body><main>${digestHtml(b.digest)}</main></body></html>`
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+    a.download = `${b.digest.title.replace(/[\\/:*?"<>|]/g, '_')}-書摘.html`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  })
+  document.getElementById('del')!.addEventListener('click', async () => {
+    if (!confirm(`確定刪除「${b.digest.title}」的書摘？`)) return
+    await books.remove(b.id)
+    location.hash = '#/'
+  })
+}
+
+// ---------- Router ----------
+function route() {
+  if (running) running.abort()
+  const h = location.hash || '#/'
+  window.scrollTo(0, 0)
+  if (h.startsWith('#/book/')) return renderBook(h.slice(7))
+  if (h === '#/new') return renderNew()
+  if (h === '#/settings') return renderSettings()
+  return renderLibrary()
+}
+
+// In-page anchors (#ov, #cc…) shouldn't trigger routing.
+window.addEventListener('hashchange', (e) => {
+  const to = new URL(e.newURL).hash
+  if (!to.startsWith('#/')) {
+    history.replaceState(null, '', e.oldURL)
+    document.getElementById(to.slice(1))?.scrollIntoView()
+    return
+  }
+  route()
+})
+route()
