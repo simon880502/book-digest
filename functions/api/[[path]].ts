@@ -20,7 +20,8 @@ interface Env {
 }
 
 // Failed-attempt limits. With a 6-digit code (1,000,000 options) and at most
-// 100 wrong guesses a day across everyone, guessing it would take decades.
+// 100 wrong guesses a day across everyone, even with three valid codes a
+// guesser would need years on average.
 const PER_IP_PER_HOUR = 10
 const GLOBAL_PER_DAY = 100
 
@@ -65,7 +66,10 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
   }
 
   const passcode = request.headers.get('x-app-passcode') ?? ''
-  if (!(await sameSecret(passcode, env.APP_PASSCODE))) {
+  // APP_PASSCODE may hold several codes separated by commas; all share one bookshelf.
+  const codes = env.APP_PASSCODE.split(',').map((c) => c.trim()).filter(Boolean)
+  const matches = await Promise.all(codes.map((c) => sameSecret(passcode, c)))
+  if (!matches.some(Boolean)) {
     await Promise.all([
       env.GUARD.put(ipKey, String(Number(ipFails) + 1), { expirationTtl: 3600 }),
       env.GUARD.put(dayKey, String(Number(dayFails) + 1), { expirationTtl: 2 * 86400 }),

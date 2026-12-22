@@ -14,6 +14,8 @@ npx wrangler pages secret put ANTHROPIC_API_KEY --project-name book-digest
 npx wrangler pages secret put APP_PASSCODE --project-name book-digest
 ```
 
+`APP_PASSCODE` 可以放多組 6 位數密碼，用逗號隔開（例如 `111111,222222,333333`），全部共用同一個書櫃。
+
 本機測試用 `.dev.vars`（已忽略，不進 git）搭配 `npx wrangler pages dev dist`。
 
 ```bash
