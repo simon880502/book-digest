@@ -270,6 +270,7 @@ async function renderBook(id: string) {
     <footer class="meta">
       <p class="muted small">${esc(b.fileName)} · ${fmtDate(b.createdAt)} · ${esc(b.model)} · ${b.inputTokens.toLocaleString()} in / ${b.outputTokens.toLocaleString()} out tokens</p>
       <div class="row">
+        <button class="btn" id="top">回到最上面</button>
         <button class="btn ghost" id="share">分享連結</button>
         <button class="btn ghost" id="expand">全部展開</button>
         <button class="btn ghost" id="export">匯出 HTML</button>
@@ -316,6 +317,7 @@ async function renderBook(id: string) {
       sharebox.innerHTML = `<p class="err">${esc(err instanceof Error && !/雲端書櫃錯誤/.test(err.message) ? err.message : '連不上雲端，請稍後再試。')}</p>`
     }
   })
+  document.getElementById('top')!.addEventListener('click', () => window.scrollTo(0, 0))
   document.getElementById('expand')!.addEventListener('click', () => {
     app.querySelectorAll('details').forEach((d) => (d.open = true))
   })

@@ -60,7 +60,7 @@ ${d.author ? `<p class="muted">${esc(d.author)}</p>` : ''}
     )
     .join('')}</section>
 <section id="tk"><h2>帶走的重點</h2><ol>${(d.takeaways ?? []).map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>
-<footer><p class="muted small">由「書摘」整理分享</p></footer>`
+<footer><p><a href="#">回到最上面</a></p><p class="muted small">由「書摘」整理分享</p></footer>`
 }
 
 export async function onRequestGet({ env, params }: { env: Env; params: { token: string } }): Promise<Response> {
