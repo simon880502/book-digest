@@ -142,12 +142,14 @@ async function books(request: Request, env: Env, rest: string): Promise<Response
   if (request.method === 'PUT') {
     const text = await request.text()
     if (text.length > MAX_BOOK_BYTES) return json(413, '書摘太大')
-    let b: { id?: string; createdAt?: number; digest?: { title?: string; author?: string; one_liner?: string } }
+    let b: { id?: string; createdAt?: number; costUsd?: number; model?: string; digest?: { title?: string; author?: string; one_liner?: string } }
     try { b = JSON.parse(text) } catch { return json(400, '不是有效的 JSON') }
     if (b.id !== id || !b.digest) return json(400, '書摘資料不完整')
     await env.GUARD.put(key, text, {
       metadata: {
         createdAt: b.createdAt ?? 0,
+        costUsd: typeof b.costUsd === 'number' ? b.costUsd : undefined,
+        model: String(b.model ?? '').slice(0, 40),
         title: String(b.digest.title ?? '').slice(0, 80),
         author: String(b.digest.author ?? '').slice(0, 40),
         one_liner: String(b.digest.one_liner ?? '').slice(0, 120),

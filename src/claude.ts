@@ -4,6 +4,23 @@ import type { Book } from './epub'
 export const MODEL = 'claude-opus-5-5'
 const INPUT_USD_PER_MTOK = 4
 const OUTPUT_USD_PER_MTOK = 20
+
+// USD per million tokens [input, output]. Fallbacks can route a refused request to another model.
+const PRICES: Record<string, [number, number]> = {
+  'claude-opus-5-5': [4, 20],
+  'claude-opus-5': [5, 25],
+  'claude-opus-4-8': [5, 25],
+  'claude-sonnet-5-5': [2, 10],
+  'claude-sonnet-5': [2, 10],
+  'claude-haiku-5-5': [0.1, 0.5],
+}
+
+/** Actual cost of a finished run, from the usage the API reported (thinking is billed as output). */
+export function costOf(model: string, inputTokens: number, outputTokens: number): number {
+  const key = Object.keys(PRICES).find((k) => model === k || model.startsWith(`${k}-`)) ?? MODEL
+  const [inP, outP] = PRICES[key]
+  return (inputTokens / 1e6) * inP + (outputTokens / 1e6) * outP
+}
 const CONTEXT_LIMIT = 1_000_000
 const MAX_OUTPUT = 64_000
 

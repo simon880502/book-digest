@@ -3,7 +3,7 @@ import 'abortcontroller-polyfill/dist/polyfill-patch-fetch'
 import './style.css'
 import type { Book } from './epub'
 import { parseBook } from './formats'
-import { estimate, summarize, explainError, checkPasscode, MODEL, type Digest } from './claude'
+import { estimate, summarize, explainError, checkPasscode, costOf, MODEL, type Digest } from './claude'
 import { passcode, books, shareLink, type SavedBook } from './store'
 
 const app = document.getElementById('app')!
@@ -13,10 +13,12 @@ const esc = (s: unknown) =>
 
 const fmtDate = (t: number) => new Date(t).toLocaleDateString('zh-TW', { year: 'numeric', month: 'short', day: 'numeric' })
 
+const usd = (n: number) => `US$${n.toFixed(n < 1 ? 3 : 2)}`
+
 function nav(active: string) {
   const link = (href: string, label: string) =>
     `<a href="${href}" class="${active === href ? 'on' : ''}">${label}</a>`
-  return `<header class="bar"><a class="brand" href="#/">書摘</a><nav>${link('#/', '書櫃')}${link('#/new', '新增')}${link('#/settings', '設定')}</nav></header>`
+  return `<header class="bar"><a class="brand" href="#/">書摘</a><nav>${link('#/', '書櫃')}${link('#/new', '新增')}${link('#/costs', '花費')}${link('#/settings', '設定')}</nav></header>`
 }
 
 // ---------- Library ----------
@@ -46,6 +48,77 @@ async function renderLibrary() {
   </main>`
   document.getElementById('sync')?.addEventListener('click', () => renderLibrary())
   refreshJobs()
+}
+
+// ---------- Costs ----------
+async function renderCosts() {
+  app.innerHTML = `${nav('#/costs')}<main><h1>花費</h1><p class="muted">計算中…</p></main>`
+  if (!passcode.get()) {
+    app.innerHTML = `${nav('#/costs')}<main><h1>花費</h1><p>先到「設定」輸入密碼。</p></main>`
+    return
+  }
+  const { items, offline } = await books.shelf()
+  // Books saved before cost tracking: work it out from their recorded token usage.
+  const rows: { id: string; title: string; createdAt: number; model: string; cost: number | null }[] = []
+  for (const it of items) {
+    let cost = it.costUsd ?? null
+    let model = it.model ?? ''
+    if (cost === null) {
+      try {
+        const b = await books.get(it.id)
+        if (b) {
+          model = b.model
+          cost = b.costUsd ?? costOf(b.model, b.inputTokens, b.outputTokens)
+        }
+      } catch {
+        // offline and not on this device
+      }
+    }
+    rows.push({ id: it.id, title: it.title, createdAt: it.createdAt, model, cost })
+  }
+  if (location.hash !== '#/costs') return
+
+  const month = (t: number) => {
+    const d = new Date(t)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  }
+  const thisMonth = month(Date.now())
+  const byMonth = new Map<string, { n: number; cost: number }>()
+  let total = 0
+  for (const r of rows) {
+    const m = month(r.createdAt)
+    const e = byMonth.get(m) ?? { n: 0, cost: 0 }
+    e.n++
+    e.cost += r.cost ?? 0
+    byMonth.set(m, e)
+    total += r.cost ?? 0
+  }
+  const months = [...byMonth.entries()].sort((a, b) => b[0].localeCompare(a[0]))
+  const unknown = rows.filter((r) => r.cost === null).length
+
+  app.innerHTML = `${nav('#/costs')}
+  <main>
+    <h1>花費</h1>
+    ${offline ? '<p class="muted small">目前離線，只算這台裝置上的書。</p>' : ''}
+    <div class="card">
+      <p>本月（${thisMonth}）：<b>${usd(byMonth.get(thisMonth)?.cost ?? 0)}</b>，${byMonth.get(thisMonth)?.n ?? 0} 本</p>
+      <p>全部：<b>${usd(total)}</b>，${rows.length} 本</p>
+    </div>
+    <h2>每月</h2>
+    <table class="costs"><tr><th>月份</th><th>本數</th><th>花費</th></tr>
+      ${months.map(([m, e]) => `<tr><td>${m}</td><td>${e.n}</td><td>${usd(e.cost)}</td></tr>`).join('')}
+    </table>
+    <h2>每本書</h2>
+    <table class="costs"><tr><th>書</th><th>日期</th><th>花費</th></tr>
+      ${rows
+        .map(
+          (r) => `<tr><td><a href="#/book/${r.id}">${esc(r.title)}</a><br><span class="muted small">${esc(r.model)}</span></td>
+          <td>${fmtDate(r.createdAt)}</td><td>${r.cost === null ? '—' : usd(r.cost)}</td></tr>`,
+        )
+        .join('')}
+    </table>
+    <p class="muted small">依 Claude 回報的實際 token 用量計算（含思考），不含估算費用的呼叫，也不含中途取消或失敗的整理。${unknown ? `有 ${unknown} 本暫時算不出來（離線）。` : ''}</p>
+  </main>`
 }
 
 // ---------- Settings ----------
@@ -155,6 +228,7 @@ async function runJob(fileName: string, book: Book) {
       model: r.model,
       inputTokens: r.inputTokens,
       outputTokens: r.outputTokens,
+      costUsd: costOf(r.model, r.inputTokens, r.outputTokens),
       digest: { ...r.digest, title: r.digest.title || book.title, author: r.digest.author || book.author },
     }
     await books.put(saved)
@@ -269,7 +343,7 @@ async function renderBook(id: string) {
   <main>
     ${digestHtml(b.digest)}
     <footer class="meta">
-      <p class="muted small">${esc(b.fileName)} · ${fmtDate(b.createdAt)} · ${esc(b.model)} · ${b.inputTokens.toLocaleString()} in / ${b.outputTokens.toLocaleString()} out tokens</p>
+      <p class="muted small">${esc(b.fileName)} · ${fmtDate(b.createdAt)} · ${esc(b.model)} · ${b.inputTokens.toLocaleString()} in / ${b.outputTokens.toLocaleString()} out tokens · 花費 ${usd(b.costUsd ?? costOf(b.model, b.inputTokens, b.outputTokens))}</p>
       <div class="row">
         <button class="btn" id="top">回到最上面</button>
         <button class="btn ghost" id="share">分享連結</button>
@@ -353,6 +427,7 @@ function route() {
   window.scrollTo(0, 0)
   if (h.startsWith('#/book/')) return renderBook(h.slice(7))
   if (h === '#/new') return renderNew()
+  if (h === '#/costs') return renderCosts()
   if (h === '#/settings') return renderSettings()
   return renderLibrary()
 }

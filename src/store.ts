@@ -8,6 +8,8 @@ export interface SavedBook {
   inputTokens: number
   outputTokens: number
   digest: Digest
+  /** what the summary actually cost, in USD */
+  costUsd?: number
   /** true once this copy is known to be in the cloud bookshelf */
   synced?: boolean
   /** when the upload succeeded; KV lists can lag ~1 minute behind writes */
@@ -20,6 +22,8 @@ export interface ShelfItem {
   title: string
   author: string
   one_liner: string
+  costUsd?: number
+  model?: string
 }
 
 const KEY_STORAGE = 'book-digest.passcode'
@@ -70,6 +74,8 @@ const toItem = (b: SavedBook): ShelfItem => ({
   title: b.digest.title,
   author: b.digest.author,
   one_liner: b.digest.one_liner,
+  costUsd: b.costUsd,
+  model: b.model,
 })
 
 async function upload(b: SavedBook): Promise<void> {
