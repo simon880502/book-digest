@@ -4,6 +4,7 @@
 
 - 線上版：https://book-digest-437.pages.dev
 - API key 存在 Cloudflare Pages 的 secret，瀏覽器只輸入 6 位數密碼；`functions/api` 是代理，檢查密碼後才轉送到 Anthropic。
+- 雲端書櫃：書摘存在 Cloudflare KV（`book:<id>`），輸入同一組密碼的裝置都看得到；每台裝置另存一份離線用的副本。刪除會套用到所有裝置。
 - 密碼錯誤上限：每個 IP 每小時 10 次、全站每天 100 次（記在 KV），超過就暫時鎖住。
 
 設定 secret（各會提示你輸入值）：

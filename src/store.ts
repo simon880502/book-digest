@@ -8,6 +8,16 @@ export interface SavedBook {
   inputTokens: number
   outputTokens: number
   digest: Digest
+  /** true once this copy is known to be in the cloud bookshelf */
+  synced?: boolean
+}
+
+export interface ShelfItem {
+  id: string
+  createdAt: number
+  title: string
+  author: string
+  one_liner: string
 }
 
 const KEY_STORAGE = 'book-digest.passcode'
@@ -36,9 +46,83 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
   })
 }
 
-export const books = {
-  all: async () => (await tx<SavedBook[]>('readonly', (s) => s.getAll())).sort((a, b) => b.createdAt - a.createdAt),
+const local = {
+  all: () => tx<SavedBook[]>('readonly', (s) => s.getAll()),
   get: (id: string) => tx<SavedBook | undefined>('readonly', (s) => s.get(id)),
   put: (b: SavedBook) => tx('readwrite', (s) => s.put(b)),
   remove: (id: string) => tx('readwrite', (s) => s.delete(id)),
+}
+
+// Cloud bookshelf behind the same passcode (functions/api/[[path]].ts).
+async function cloud(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = { 'x-app-passcode': passcode.get() }
+  if (init.body) headers['content-type'] = 'application/json'
+  const r = await fetch(`/api/books${path}`, { ...init, headers, cache: 'no-store' })
+  if (!r.ok && r.status !== 404) throw new Error(`雲端書櫃錯誤（${r.status}）`)
+  return r
+}
+
+const toItem = (b: SavedBook): ShelfItem => ({
+  id: b.id,
+  createdAt: b.createdAt,
+  title: b.digest.title,
+  author: b.digest.author,
+  one_liner: b.digest.one_liner,
+})
+
+async function upload(b: SavedBook): Promise<void> {
+  const { synced: _drop, ...data } = b
+  await cloud(`/${b.id}`, { method: 'PUT', body: JSON.stringify(data) })
+  await local.put({ ...b, synced: true })
+}
+
+export const books = {
+  /** Merge the cloud list with this device: upload books not synced yet, drop ones deleted elsewhere. */
+  async shelf(): Promise<{ items: ShelfItem[]; offline: boolean }> {
+    const mine = await local.all()
+    let remote: ShelfItem[]
+    try {
+      remote = await (await cloud('')).json()
+    } catch {
+      return { items: mine.map(toItem).sort((a, b) => b.createdAt - a.createdAt), offline: true }
+    }
+    const remoteIds = new Set(remote.map((r) => r.id))
+    const items = remote.slice()
+    for (const b of mine) {
+      if (remoteIds.has(b.id)) continue
+      if (b.synced) {
+        await local.remove(b.id) // deleted on another device
+        continue
+      }
+      items.push(toItem(b))
+      upload(b).catch(() => {}) // retried next time the shelf loads
+    }
+    return { items: items.sort((a, b) => b.createdAt - a.createdAt), offline: false }
+  },
+
+  async get(id: string): Promise<SavedBook | undefined> {
+    const b = await local.get(id)
+    if (b) return b
+    const r = await cloud(`/${id}`)
+    if (!r.ok) return undefined
+    const fetched: SavedBook = { ...(await r.json()), synced: true }
+    await local.put(fetched)
+    return fetched
+  },
+
+  /** Saves on this device first, then uploads; returns false if the upload has to wait. */
+  async put(b: SavedBook): Promise<boolean> {
+    await local.put({ ...b, synced: false })
+    try {
+      await upload(b)
+      return true
+    } catch {
+      return false
+    }
+  },
+
+  async remove(id: string): Promise<void> {
+    await cloud(`/${id}`, { method: 'DELETE' })
+    await local.remove(id)
+  },
 }

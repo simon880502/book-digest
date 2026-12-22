@@ -4,7 +4,13 @@
 
 interface KV {
   get(key: string): Promise<string | null>
-  put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>
+  put(key: string, value: string, opts?: { expirationTtl?: number; metadata?: unknown }): Promise<void>
+  delete(key: string): Promise<void>
+  list(opts: { prefix: string; cursor?: string }): Promise<{
+    keys: { name: string; metadata?: unknown }[]
+    list_complete: boolean
+    cursor?: string
+  }>
 }
 
 interface Env {
@@ -69,6 +75,7 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
 
   const path = (params.path ?? []).join('/')
   if (path === 'check') return json(200, 'ok')
+  if (path === 'books' || path.startsWith('books/')) return books(request, env, path.slice(6))
   if (request.method !== 'POST' || !ALLOWED.has(path)) return json(404, '不支援的路徑')
 
   const headers = new Headers({ 'x-api-key': env.ANTHROPIC_API_KEY })
@@ -90,4 +97,56 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
     if (v) out.set(h, v)
   }
   return new Response(upstream.body, { status: upstream.status, headers: out })
+}
+
+// ---------- Cloud bookshelf: digests stored in KV under book:<id> ----------
+// List metadata is kept on each key so the shelf loads with one list call
+// (KV caps metadata at 1024 bytes, so the text fields are trimmed).
+
+const ID = /^[a-z0-9-]{6,40}$/
+const MAX_BOOK_BYTES = 2_000_000
+
+const ok = (data: unknown) =>
+  new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+
+async function books(request: Request, env: Env, id: string): Promise<Response> {
+  if (!id) {
+    if (request.method !== 'GET') return json(405, '不支援的方法')
+    const items: unknown[] = []
+    let cursor: string | undefined
+    do {
+      const page = await env.GUARD.list({ prefix: 'book:', cursor })
+      for (const k of page.keys) items.push({ id: k.name.slice(5), ...(k.metadata as object) })
+      cursor = page.list_complete ? undefined : page.cursor
+    } while (cursor)
+    return ok(items)
+  }
+  if (!ID.test(id)) return json(400, '書的編號格式不對')
+  const key = `book:${id}`
+
+  if (request.method === 'GET') {
+    const v = await env.GUARD.get(key)
+    return v ? new Response(v, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }) : json(404, '找不到這本書')
+  }
+  if (request.method === 'DELETE') {
+    await env.GUARD.delete(key)
+    return ok({ deleted: id })
+  }
+  if (request.method === 'PUT') {
+    const text = await request.text()
+    if (text.length > MAX_BOOK_BYTES) return json(413, '書摘太大')
+    let b: { id?: string; createdAt?: number; digest?: { title?: string; author?: string; one_liner?: string } }
+    try { b = JSON.parse(text) } catch { return json(400, '不是有效的 JSON') }
+    if (b.id !== id || !b.digest) return json(400, '書摘資料不完整')
+    await env.GUARD.put(key, text, {
+      metadata: {
+        createdAt: b.createdAt ?? 0,
+        title: String(b.digest.title ?? '').slice(0, 80),
+        author: String(b.digest.author ?? '').slice(0, 40),
+        one_liner: String(b.digest.one_liner ?? '').slice(0, 120),
+      },
+    })
+    return ok({ saved: id })
+  }
+  return json(405, '不支援的方法')
 }

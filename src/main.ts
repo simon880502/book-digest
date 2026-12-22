@@ -20,10 +20,13 @@ function nav(active: string) {
 
 // ---------- Library ----------
 async function renderLibrary() {
-  const list = await books.all()
+  app.innerHTML = `${nav('#/')}<main><h1>我的書櫃</h1><p class="muted">同步中…</p></main>`
+  const { items: list, offline } = passcode.get() ? await books.shelf() : { items: [], offline: true }
+  if (location.hash && location.hash !== '#/') return // navigated away while loading
   app.innerHTML = `${nav('#/')}
   <main>
     <h1>我的書櫃</h1>
+    ${!passcode.get() ? '<p>先到「設定」輸入密碼，就能看到雲端書櫃。</p>' : offline ? '<p class="muted small">目前離線，只顯示這台裝置上的書。</p>' : ''}
     ${
       list.length === 0
         ? `<p class="muted">還沒有書。到「新增」上傳一本 EPUB，就會產生章節摘要和核心概念。</p>
@@ -31,9 +34,9 @@ async function renderLibrary() {
         : `<ul class="shelf">${list
             .map(
               (b) => `<li><a href="#/book/${b.id}">
-                <strong>${esc(b.digest.title)}</strong>
-                <span class="muted">${esc(b.digest.author)}${b.digest.author ? ' · ' : ''}${fmtDate(b.createdAt)}</span>
-                <span>${esc(b.digest.one_liner)}</span></a></li>`,
+                <strong>${esc(b.title)}</strong>
+                <span class="muted">${esc(b.author)}${b.author ? ' · ' : ''}${fmtDate(b.createdAt)}</span>
+                <span>${esc(b.one_liner)}</span></a></li>`,
             )
             .join('')}</ul>`
     }
@@ -204,7 +207,13 @@ function digestHtml(d: Digest): string {
 }
 
 async function renderBook(id: string) {
-  const b = await books.get(id)
+  let b: SavedBook | undefined
+  try {
+    b = await books.get(id)
+  } catch {
+    app.innerHTML = `${nav('')}<main><p class="err">這本書還沒下載到這台裝置，目前又連不上雲端書櫃。</p></main>`
+    return
+  }
   if (!b) { location.hash = '#/'; return }
   app.innerHTML = `${nav('')}
   <main>
@@ -235,8 +244,13 @@ async function renderBook(id: string) {
     URL.revokeObjectURL(a.href)
   })
   document.getElementById('del')!.addEventListener('click', async () => {
-    if (!confirm(`確定刪除「${b.digest.title}」的書摘？`)) return
-    await books.remove(b.id)
+    if (!confirm(`確定刪除「${b.digest.title}」的書摘？所有裝置上都會一起刪掉。`)) return
+    try {
+      await books.remove(b.id)
+    } catch {
+      alert('連不上雲端書櫃，沒有刪除。請連上網路再試。')
+      return
+    }
     location.hash = '#/'
   })
 }
