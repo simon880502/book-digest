@@ -1,9 +1,22 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { Book } from './epub'
 
-export const MODEL = 'claude-opus-5-5'
-const INPUT_USD_PER_MTOK = 4
-const OUTPUT_USD_PER_MTOK = 20
+// Models you can pick per book. Sonnet is the default: cheaper, and good enough for most books.
+export const MODELS = [
+  { id: 'claude-sonnet-5-5', label: 'Sonnet（預設，較便宜）' },
+  { id: 'claude-opus-5-5', label: 'Opus（品質最好，約貴一倍）' },
+] as const
+export type ModelId = (typeof MODELS)[number]['id']
+export const DEFAULT_MODEL: ModelId = 'claude-sonnet-5-5'
+const MODEL_KEY = 'book-digest.model'
+export const preferredModel = {
+  get: (): ModelId => {
+    const v = localStorage.getItem(MODEL_KEY)
+    return MODELS.some((m) => m.id === v) ? (v as ModelId) : DEFAULT_MODEL
+  },
+  set: (m: ModelId) => localStorage.setItem(MODEL_KEY, m),
+}
+export const modelLabel = (id: string) => (id.includes('opus') ? 'Opus' : id.includes('sonnet') ? 'Sonnet' : id)
 
 // USD per million tokens [input, output]. Fallbacks can route a refused request to another model.
 const PRICES: Record<string, [number, number]> = {
@@ -17,7 +30,7 @@ const PRICES: Record<string, [number, number]> = {
 
 /** Actual cost of a finished run, from the usage the API reported (thinking is billed as output). */
 export function costOf(model: string, inputTokens: number, outputTokens: number): number {
-  const key = Object.keys(PRICES).find((k) => model === k || model.startsWith(`${k}-`)) ?? MODEL
+  const key = Object.keys(PRICES).find((k) => model === k || model.startsWith(`${k}-`)) ?? DEFAULT_MODEL
   const [inP, outP] = PRICES[key]
   return (inputTokens / 1e6) * inP + (outputTokens / 1e6) * outP
 }
@@ -123,7 +136,7 @@ function bookToPrompt(book: Book): string {
   return `書名：${book.title}\n作者：${book.author || '（未知）'}\n\n<book>\n${parts.join('\n\n')}\n</book>\n\n請整理這本書。`
 }
 
-function request(book: Book) {
+function request(book: Book, model: ModelId) {
   const content: Anthropic.ContentBlockParam[] | string = book.pdfBase64
     ? [
         { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: book.pdfBase64 } },
@@ -131,7 +144,7 @@ function request(book: Book) {
       ]
     : bookToPrompt(book)
   return {
-    model: MODEL,
+    model,
     system: SYSTEM,
     messages: [{ role: 'user' as const, content }],
   }
@@ -144,15 +157,14 @@ export interface Estimate {
   usdHigh: number
 }
 
-export async function estimate(passcode: string, book: Book): Promise<Estimate> {
-  const { input_tokens } = await client(passcode).messages.countTokens(request(book))
-  const inCost = (input_tokens / 1e6) * INPUT_USD_PER_MTOK
+export async function estimate(passcode: string, book: Book, model: ModelId): Promise<Estimate> {
+  const { input_tokens } = await client(passcode).messages.countTokens(request(book, model))
   return {
     inputTokens: input_tokens,
     tooLong: input_tokens > CONTEXT_LIMIT - MAX_OUTPUT,
     // Output (with thinking) for a digest is usually 8k–30k tokens.
-    usdLow: inCost + (8_000 / 1e6) * OUTPUT_USD_PER_MTOK,
-    usdHigh: inCost + (30_000 / 1e6) * OUTPUT_USD_PER_MTOK,
+    usdLow: costOf(model, input_tokens, 8_000),
+    usdHigh: costOf(model, input_tokens, 30_000),
   }
 }
 
@@ -166,12 +178,13 @@ export interface RunResult {
 export async function summarize(
   passcode: string,
   book: Book,
+  model: ModelId,
   onProgress: (chars: number) => void,
   signal?: AbortSignal,
 ): Promise<RunResult> {
   const stream = client(passcode).beta.messages.stream(
     {
-      ...request(book),
+      ...request(book, model),
       max_tokens: MAX_OUTPUT,
       output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
       betas: ['server-side-fallback-2026-07-01'],

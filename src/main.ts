@@ -3,7 +3,7 @@ import 'abortcontroller-polyfill/dist/polyfill-patch-fetch'
 import './style.css'
 import type { Book } from './epub'
 import { parseBook } from './formats'
-import { estimate, summarize, explainError, checkPasscode, costOf, MODEL, type Digest } from './claude'
+import { estimate, summarize, explainError, checkPasscode, costOf, MODELS, preferredModel, modelLabel, type ModelId, type Digest } from './claude'
 import { passcode, books, shareLink, type SavedBook } from './store'
 
 const app = document.getElementById('app')!
@@ -136,7 +136,10 @@ function renderSettings() {
       ${has ? '<button class="btn ghost" type="button" id="clr">登出</button>' : ''}</div>
       <p id="msg" class="small"></p>
     </form>
-    <p class="muted small">模型：${MODEL} · 版本：${__BUILD__}</p>
+    <h2>預設模型</h2>
+    <p>${MODELS.map((m) => `<label class="choice"><input type="radio" name="model" value="${m.id}" ${preferredModel.get() === m.id ? 'checked' : ''}> ${m.label}</label>`).join('')}</p>
+    <p class="muted small">上傳時也可以針對單本改用另一個模型。</p>
+    <p class="muted small">版本：${__BUILD__}</p>
   </main>`
   const msg = document.getElementById('msg')!
   document.getElementById('f')!.addEventListener('submit', async (e) => {
@@ -157,6 +160,9 @@ function renderSettings() {
     passcode.clear()
     renderSettings()
   })
+  app.querySelectorAll<HTMLInputElement>('input[name=model]').forEach((el) =>
+    el.addEventListener('change', () => preferredModel.set(el.value as ModelId)),
+  )
 }
 
 // ---------- Jobs: summaries run in the background so you can keep using the app ----------
@@ -215,12 +221,12 @@ window.addEventListener('beforeunload', (e) => {
   }
 })
 
-async function runJob(fileName: string, book: Book) {
-  const job: Job = { id: ++jobSeq, title: book.title, started: Date.now(), chars: 0, controller: new AbortController() }
+async function runJob(fileName: string, book: Book, model: ModelId) {
+  const job: Job = { id: ++jobSeq, title: `${book.title}（${modelLabel(model)}）`, started: Date.now(), chars: 0, controller: new AbortController() }
   jobs.push(job)
   refreshJobs()
   try {
-    const r = await summarize(passcode.get(), book, (c) => { job.chars = c }, job.controller.signal)
+    const r = await summarize(passcode.get(), book, model, (c) => { job.chars = c }, job.controller.signal)
     const saved: SavedBook = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
       fileName,
@@ -277,22 +283,34 @@ function renderNew() {
       <p>${book.pdfBase64 ? `PDF，${(file.size / 1024 / 1024).toFixed(1)} MB（章節由 Claude 從 PDF 判斷）` : `${book.chapters.length} 個段落，約 ${chars.toLocaleString()} 字`}</p>
       <p id="est">估算費用中…</p></div>`
     const est = document.getElementById('est')!
-    try {
-      const r = await estimate(passcode.get(), book)
-      if (r.tooLong) {
-        est.innerHTML = `<span class="err">這本書約 ${r.inputTokens.toLocaleString()} tokens，超過模型一次能讀的長度，目前無法處理。</span>`
-        return
+    let model = preferredModel.get()
+    const showEstimate = async () => {
+      est.innerHTML = '估算費用中…'
+      try {
+        const r = await estimate(passcode.get(), book, model)
+        if (r.tooLong) {
+          est.innerHTML = `<span class="err">這本書約 ${r.inputTokens.toLocaleString()} tokens，超過模型一次能讀的長度，目前無法處理。</span>`
+          return
+        }
+        est.innerHTML = `<p>${MODELS.map((m) => `<label class="choice"><input type="radio" name="bm" value="${m.id}" ${m.id === model ? 'checked' : ''}> ${m.label}</label>`).join('')}</p>
+          約 ${r.inputTokens.toLocaleString()} 個輸入 tokens，用 ${modelLabel(model)} 預估花費 US$${r.usdLow.toFixed(2)}–${r.usdHigh.toFixed(2)}。
+          <div class="row"><button class="btn" id="go">開始整理</button></div>`
+        est.querySelectorAll<HTMLInputElement>('input[name=bm]').forEach((el) =>
+          el.addEventListener('change', () => {
+            model = el.value as ModelId
+            showEstimate()
+          }),
+        )
+        document.getElementById('go')!.addEventListener('click', () => {
+          runJob(file.name, book, model)
+          fileInput.value = ''
+          status.innerHTML = '<p>已加入「整理中」。可以再上傳下一本，或到書櫃等它完成。</p>'
+        })
+      } catch (err) {
+        est.innerHTML = `<span class="err">${esc(explainError(err))}</span>`
       }
-      est.innerHTML = `約 ${r.inputTokens.toLocaleString()} 個輸入 tokens，預估花費 US$${r.usdLow.toFixed(2)}–${r.usdHigh.toFixed(2)}。
-        <div class="row"><button class="btn" id="go">開始整理</button></div>`
-      document.getElementById('go')!.addEventListener('click', () => {
-        runJob(file.name, book)
-        fileInput.value = ''
-        status.innerHTML = '<p>已加入「整理中」。可以再上傳下一本，或到書櫃等它完成。</p>'
-      })
-    } catch (err) {
-      est.innerHTML = `<span class="err">${esc(explainError(err))}</span>`
     }
+    showEstimate()
   })
 }
 
