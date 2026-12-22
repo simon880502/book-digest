@@ -26,6 +26,7 @@ async function renderLibrary() {
   app.innerHTML = `${nav('#/')}
   <main>
     <h1>我的書櫃</h1>
+    ${passcode.get() ? '<div class="row"><button class="btn ghost" id="sync">立即同步</button></div>' : ''}
     ${!passcode.get() ? '<p>先到「設定」輸入密碼，就能看到雲端書櫃。</p>' : offline ? '<p class="muted small">目前離線，只顯示這台裝置上的書。</p>' : ''}
     ${
       list.length === 0
@@ -41,6 +42,7 @@ async function renderLibrary() {
             .join('')}</ul>`
     }
   </main>`
+  document.getElementById('sync')?.addEventListener('click', () => renderLibrary())
 }
 
 // ---------- Settings ----------
@@ -58,7 +60,7 @@ function renderSettings() {
       ${has ? '<button class="btn ghost" type="button" id="clr">登出</button>' : ''}</div>
       <p id="msg" class="small"></p>
     </form>
-    <p class="muted small">模型：${MODEL}</p>
+    <p class="muted small">模型：${MODEL} · 版本：${__BUILD__}</p>
   </main>`
   const msg = document.getElementById('msg')!
   document.getElementById('f')!.addEventListener('submit', async (e) => {
@@ -277,3 +279,23 @@ window.addEventListener('hashchange', (e) => {
   route()
 })
 route()
+
+// Keep every device on the latest version: when a new service worker takes over,
+// reload once so the page runs the new code (e-readers often resume old pages).
+declare const __BUILD__: string
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller
+  let reloaded = false
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded || running) return
+    reloaded = true
+    location.reload()
+  })
+  const checkUpdate = () => navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {})
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkUpdate()
+      if (!location.hash || location.hash === '#/') renderLibrary()
+    }
+  })
+}

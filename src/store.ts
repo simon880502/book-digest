@@ -10,6 +10,8 @@ export interface SavedBook {
   digest: Digest
   /** true once this copy is known to be in the cloud bookshelf */
   synced?: boolean
+  /** when the upload succeeded; KV lists can lag ~1 minute behind writes */
+  syncedAt?: number
 }
 
 export interface ShelfItem {
@@ -71,9 +73,9 @@ const toItem = (b: SavedBook): ShelfItem => ({
 })
 
 async function upload(b: SavedBook): Promise<void> {
-  const { synced: _drop, ...data } = b
+  const { synced: _s, syncedAt: _t, ...data } = b
   await cloud(`/${b.id}`, { method: 'PUT', body: JSON.stringify(data) })
-  await local.put({ ...b, synced: true })
+  await local.put({ ...b, synced: true, syncedAt: Date.now() })
 }
 
 export const books = {
@@ -91,7 +93,13 @@ export const books = {
     for (const b of mine) {
       if (remoteIds.has(b.id)) continue
       if (b.synced) {
-        await local.remove(b.id) // deleted on another device
+        // Missing from a list that should have it: deleted on another device.
+        // Right after an upload the list may simply not show it yet, so keep it a while.
+        if (Date.now() - (b.syncedAt ?? 0) > 5 * 60_000) {
+          await local.remove(b.id)
+          continue
+        }
+        items.push(toItem(b))
         continue
       }
       items.push(toItem(b))

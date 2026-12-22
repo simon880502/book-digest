@@ -3,6 +3,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import legacy from '@vitejs/plugin-legacy'
 
 export default defineConfig({
+  define: { __BUILD__: JSON.stringify(new Date().toISOString().slice(0, 16).replace('T', ' ')) },
   plugins: [
     // BOOX and other e-readers ship old Android WebViews; build an ES5 + polyfilled bundle for them.
     legacy({ targets: ['defaults', 'chrome >= 61', 'android >= 61'] }),
