@@ -140,7 +140,7 @@ function renderSettings() {
     <h2>閱讀方式（這台裝置）</h2>
     <p>字體大小：${FONT_SIZES.map((f) => `<label class="choice inline"><input type="radio" name="font" value="${f.id}" ${fontSetting.get() === f.id ? 'checked' : ''}> ${f.label}</label>`).join('')}</p>
     <label class="choice"><input type="checkbox" id="paging" ${pagingSetting.get() ? 'checked' : ''}> 翻頁模式（適合電子閱讀器）</label>
-    <p class="muted small">開啟後一次跳一整個畫面：點螢幕右側或按翻頁鍵到下一頁、點左側回上一頁，底部也有「上一頁／最上面／下一頁」按鈕。只影響這台裝置。</p>
+    <p class="muted small">開啟後一次跳一整個畫面：點螢幕右側或按翻頁鍵到下一頁、點左側回上一頁，右下角的小圓鈕可以回到最上面。只影響這台裝置。</p>
     <h2>預設模型</h2>
     <p>${MODELS.map((m) => `<label class="choice"><input type="radio" name="model" value="${m.id}" ${preferredModel.get() === m.id ? 'checked' : ''}> ${m.label}</label>`).join('')}</p>
     <p class="muted small">上傳時也可以針對單本改用另一個模型。</p>

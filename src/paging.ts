@@ -1,7 +1,8 @@
 // Page-turn mode for e-ink readers: instead of scrolling (which makes e-paper
 // redraw constantly), jump one screen at a time. Tap the right side or press a
 // page/volume key for the next screen, the left side for the previous one.
-// A bar at the bottom has 上一頁 / 最上面 / 下一頁 buttons and the page number.
+// A small see-through round button in the bottom-right corner goes back to the top,
+// with the page number beside it.
 // The choice is stored per device.
 
 const KEY = 'book-digest.paging'
@@ -22,8 +23,7 @@ let indicator: HTMLElement | null = null
 /** One page = the visible area below the sticky header, keeping two lines of overlap for context. */
 function step(): number {
   const header = document.querySelector('.bar') as HTMLElement | null
-  const pageBar = document.querySelector('.page-bar') as HTMLElement | null
-  const headerH = (header ? header.offsetHeight : 0) + (pageBar ? pageBar.offsetHeight : 0)
+  const headerH = header ? header.offsetHeight : 0
   const line = parseFloat(getComputedStyle(document.documentElement).lineHeight) || 32
   return Math.max(200, window.innerHeight - headerH - line * 2)
 }
@@ -56,7 +56,7 @@ const INTERACTIVE = 'a, button, input, textarea, select, label, summary, details
 function onClick(e: MouseEvent) {
   if (!pagingSetting.get()) return
   const target = e.target as Element | null
-  if (target?.closest(INTERACTIVE) || target?.closest('.page-bar')) return
+  if (target?.closest(INTERACTIVE) || target?.closest('.page-fab')) return
   if (window.getSelection()?.toString()) return
   const x = e.clientX / window.innerWidth
   if (x > 0.6) turn(1)
@@ -82,23 +82,14 @@ function onKey(e: KeyboardEvent) {
 function apply() {
   const on = pagingSetting.get()
   document.documentElement.classList.toggle('paging', on)
-  const existing = document.querySelector('.page-bar')
+  const existing = document.querySelector('.page-fab')
   if (on && !existing) {
-    const bar = document.createElement('div')
-    bar.className = 'page-bar'
-    bar.innerHTML = `<button type="button" data-p="prev">▲ 上一頁</button>
-      <button type="button" data-p="top">⌂ 最上面</button>
-      <span class="page-no"></span>
-      <button type="button" data-p="next">下一頁 ▼</button>`
-    bar.addEventListener('click', (e) => {
-      const b = (e.target as Element).closest('button')
-      if (!b) return
-      if (b.dataset.p === 'prev') turn(-1)
-      else if (b.dataset.p === 'next') turn(1)
-      else toTop()
-    })
-    document.body.appendChild(bar)
-    indicator = bar.querySelector('.page-no')
+    const fab = document.createElement('div')
+    fab.className = 'page-fab'
+    fab.innerHTML = `<span class="page-no"></span><button type="button" aria-label="回到最上面"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.5 10v9.5h4.5v-5.5h4v5.5h4.5V10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg></button>`
+    fab.querySelector('button')!.addEventListener('click', toTop)
+    document.body.appendChild(fab)
+    indicator = fab.querySelector('.page-no')
   } else if (!on && existing) {
     existing.remove()
     indicator = null

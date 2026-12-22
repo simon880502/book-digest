@@ -86,16 +86,12 @@ table.costs td:last-child, table.costs th:last-child { text-align: right; white-
 .badge { display: inline-block; font-size: .75rem; font-weight: normal; border: 1px solid var(--line); border-radius: 4px; padding: 0 .35rem; line-height: 1.5; vertical-align: middle; }
 textarea { display: block; width: 100%; font: inherit; font-size: .9rem; line-height: 1.6; padding: .6rem; border: 2px solid var(--line); border-radius: 6px; }
 
-/* Page-turn mode */
-html.paging body { padding-bottom: 3.6rem; }
-.page-bar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 2;
-  display: flex; align-items: center; justify-content: space-between;
-  background: var(--bg); border-top: 2px solid var(--line); padding: .3rem .5rem;
+/* Page-turn mode: a small see-through home button in the corner */
+.page-fab { position: fixed; right: .8rem; bottom: .8rem; z-index: 2; }
+.page-fab button {
+  width: 48px; height: 48px; border-radius: 50%;
+  line-height: 0; padding: 0;
+  background: rgba(255, 255, 255, .6); color: var(--ink);
+  border: 2px solid rgba(17, 17, 17, .45); vertical-align: middle;
 }
-.page-bar button {
-  font: inherit; font-size: .9rem; min-height: 44px; padding: .3rem .7rem;
-  background: var(--bg); color: var(--ink); border: 2px solid var(--line); border-radius: 6px;
-}
-.page-bar .page-no { font-size: .85rem; color: var(--muted); }
-.choice.inline { display: inline-block; margin-right: 1.2rem; }
+.page-fab .page-no { font-size: .7rem; color: var(--muted); margin-right: .4rem; vertical-align: middle; }
