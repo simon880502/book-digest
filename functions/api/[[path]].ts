@@ -1,0 +1,93 @@
+// Cloudflare Pages Function: a passcode-guarded proxy to the Anthropic API.
+// The real API key lives only in the Pages secret ANTHROPIC_API_KEY; browsers send
+// the passcode (secret APP_PASSCODE) in the x-app-passcode header instead.
+
+interface KV {
+  get(key: string): Promise<string | null>
+  put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>
+}
+
+interface Env {
+  ANTHROPIC_API_KEY: string
+  APP_PASSCODE: string
+  GUARD: KV
+}
+
+// Failed-attempt limits. With a 6-digit code (1,000,000 options) and at most
+// 100 wrong guesses a day across everyone, guessing it would take decades.
+const PER_IP_PER_HOUR = 10
+const GLOBAL_PER_DAY = 100
+
+interface Ctx {
+  request: Request
+  env: Env
+  params: { path?: string[] }
+}
+
+const ALLOWED = new Set(['v1/messages', 'v1/messages/count_tokens'])
+const FORWARD_HEADERS = ['content-type', 'anthropic-version', 'anthropic-beta', 'accept']
+
+const json = (status: number, message: string) =>
+  new Response(JSON.stringify({ type: 'error', error: { type: 'proxy_error', message } }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+
+async function sameSecret(a: string, b: string): Promise<boolean> {
+  // Compare hashes so the check takes the same time whatever the input.
+  const enc = new TextEncoder()
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ])
+  const x = new Uint8Array(ha)
+  const y = new Uint8Array(hb)
+  let diff = 0
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i]
+  return diff === 0
+}
+
+export async function onRequest({ request, env, params }: Ctx): Promise<Response> {
+  if (!env.ANTHROPIC_API_KEY || !env.APP_PASSCODE) return json(500, '伺服器尚未設定 API key 或密碼')
+
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
+  const ipKey = `fail:ip:${ip}`
+  const dayKey = `fail:day:${new Date().toISOString().slice(0, 10)}`
+  const [ipFails, dayFails] = await Promise.all([env.GUARD.get(ipKey), env.GUARD.get(dayKey)])
+  if (Number(ipFails) >= PER_IP_PER_HOUR || Number(dayFails) >= GLOBAL_PER_DAY) {
+    return json(429, '密碼錯誤太多次，已暫時鎖住，請稍後再試')
+  }
+
+  const passcode = request.headers.get('x-app-passcode') ?? ''
+  if (!(await sameSecret(passcode, env.APP_PASSCODE))) {
+    await Promise.all([
+      env.GUARD.put(ipKey, String(Number(ipFails) + 1), { expirationTtl: 3600 }),
+      env.GUARD.put(dayKey, String(Number(dayFails) + 1), { expirationTtl: 2 * 86400 }),
+    ])
+    return json(401, '密碼錯誤')
+  }
+
+  const path = (params.path ?? []).join('/')
+  if (path === 'check') return json(200, 'ok')
+  if (request.method !== 'POST' || !ALLOWED.has(path)) return json(404, '不支援的路徑')
+
+  const headers = new Headers({ 'x-api-key': env.ANTHROPIC_API_KEY })
+  for (const h of FORWARD_HEADERS) {
+    const v = request.headers.get(h)
+    if (v) headers.set(h, v)
+  }
+  const upstream = await fetch(`https://api.anthropic.com/${path}`, {
+    method: 'POST',
+    headers,
+    body: request.body,
+  })
+  // Keep 401 meaning "wrong passcode" for the app; a bad server key is a server problem.
+  if (upstream.status === 401) return json(502, '伺服器上的 Anthropic API key 無效，請重新設定 ANTHROPIC_API_KEY')
+  // Stream the response straight back (needed for the streamed summary).
+  const out = new Headers()
+  for (const h of ['content-type', 'request-id', 'retry-after']) {
+    const v = upstream.headers.get(h)
+    if (v) out.set(h, v)
+  }
+  return new Response(upstream.body, { status: upstream.status, headers: out })
+}

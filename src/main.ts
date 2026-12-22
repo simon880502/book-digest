@@ -2,8 +2,8 @@
 import 'abortcontroller-polyfill/dist/polyfill-patch-fetch'
 import './style.css'
 import { parseEpub, type Book } from './epub'
-import { estimate, summarize, explainError, MODEL, type Digest } from './claude'
-import { apiKey, books, type SavedBook } from './store'
+import { estimate, summarize, explainError, checkPasscode, MODEL, type Digest } from './claude'
+import { passcode, books, type SavedBook } from './store'
 
 const app = document.getElementById('app')!
 
@@ -42,31 +42,38 @@ async function renderLibrary() {
 
 // ---------- Settings ----------
 function renderSettings() {
-  const k = apiKey.get()
+  const has = !!passcode.get()
   app.innerHTML = `${nav('#/settings')}
   <main>
     <h1>設定</h1>
     <form id="f" class="stack">
-      <label>Anthropic API key
-        <input id="k" type="password" autocomplete="off" placeholder="sk-ant-..." value="${esc(k)}">
+      <label>密碼（6 位數字）
+        <input id="k" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="${has ? '已設定，可重新輸入' : '••••••'}">
       </label>
-      <p class="muted small">key 只存在這台裝置的瀏覽器裡，呼叫時直接從瀏覽器送到 Anthropic（api.anthropic.com），不經過其他伺服器。</p>
+      <p class="muted small">只要在這台裝置輸入一次就會記住。API key 存在伺服器，不會出現在這台裝置上。</p>
       <div class="row"><button class="btn" type="submit">儲存</button>
-      ${k ? '<button class="btn ghost" type="button" id="clr">清除 key</button>' : ''}</div>
+      ${has ? '<button class="btn ghost" type="button" id="clr">登出</button>' : ''}</div>
       <p id="msg" class="small"></p>
     </form>
     <p class="muted small">模型：${MODEL}</p>
   </main>`
   const msg = document.getElementById('msg')!
-  document.getElementById('f')!.addEventListener('submit', (e) => {
+  document.getElementById('f')!.addEventListener('submit', async (e) => {
     e.preventDefault()
-    const v = (document.getElementById('k') as HTMLInputElement).value
-    if (!v.trim()) { msg.textContent = '請輸入 key。'; return }
-    apiKey.set(v)
-    msg.textContent = '已儲存。'
+    const v = (document.getElementById('k') as HTMLInputElement).value.trim()
+    if (!/^\d{6}$/.test(v)) { msg.textContent = '請輸入 6 位數字。'; return }
+    msg.textContent = '確認中…'
+    const r = await checkPasscode(v)
+    if (r === 'ok') {
+      passcode.set(v)
+      msg.textContent = '密碼正確，已記住。'
+    } else {
+      msg.textContent =
+        r === 'wrong' ? '密碼錯誤。' : r === 'locked' ? '錯誤太多次，已暫時鎖住，請一小時後再試。' : '連不上伺服器，請稍後再試。'
+    }
   })
   document.getElementById('clr')?.addEventListener('click', () => {
-    apiKey.clear()
+    passcode.clear()
     renderSettings()
   })
 }
@@ -75,9 +82,9 @@ function renderSettings() {
 let running: AbortController | null = null
 
 function renderNew() {
-  if (!apiKey.get()) {
+  if (!passcode.get()) {
     app.innerHTML = `${nav('#/new')}<main><h1>新增</h1>
-      <p>先到「設定」輸入你的 Anthropic API key。</p><p><a class="btn" href="#/settings">前往設定</a></p></main>`
+      <p>先到「設定」輸入密碼。</p><p><a class="btn" href="#/settings">前往設定</a></p></main>`
     return
   }
   app.innerHTML = `${nav('#/new')}
@@ -106,7 +113,7 @@ function renderNew() {
       <p id="est">估算費用中…</p></div>`
     const est = document.getElementById('est')!
     try {
-      const r = await estimate(apiKey.get(), book)
+      const r = await estimate(passcode.get(), book)
       if (r.tooLong) {
         est.innerHTML = `<span class="err">這本書約 ${r.inputTokens.toLocaleString()} tokens，超過模型一次能讀的長度，目前無法處理。</span>`
         return
@@ -135,7 +142,7 @@ async function run(fileName: string, book: Book) {
   }, 1000)
   try {
     const r = await summarize(
-      apiKey.get(),
+      passcode.get(),
       book,
       (c) => {
         prog.dataset.chars = String(c)

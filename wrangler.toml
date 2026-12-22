@@ -1,0 +1,8 @@
+name = "book-digest"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-11-23"
+
+# Counts failed passcode attempts so a 6-digit code can't be brute-forced.
+[[kv_namespaces]]
+binding = "GUARD"
+id = "60c5140b2ab446c5b56fc86064dacd13"

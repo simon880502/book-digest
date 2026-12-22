@@ -10,9 +10,9 @@ export interface SavedBook {
   digest: Digest
 }
 
-const KEY_STORAGE = 'book-digest.apiKey'
+const KEY_STORAGE = 'book-digest.passcode'
 
-export const apiKey = {
+export const passcode = {
   get: () => localStorage.getItem(KEY_STORAGE) ?? '',
   set: (k: string) => localStorage.setItem(KEY_STORAGE, k.trim()),
   clear: () => localStorage.removeItem(KEY_STORAGE),

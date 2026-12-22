@@ -3,7 +3,17 @@
 上傳 EPUB，用 Claude 產生繁體中文的全書總覽、核心概念、章節摘要與重點，存在瀏覽器的個人書櫃。PWA，適合電子閱讀器。
 
 - 線上版：https://book-digest-437.pages.dev
-- API key：在 App 的「設定」頁輸入，只存在該裝置的瀏覽器，直接送到 Anthropic。
+- API key 存在 Cloudflare Pages 的 secret，瀏覽器只輸入 6 位數密碼；`functions/api` 是代理，檢查密碼後才轉送到 Anthropic。
+- 密碼錯誤上限：每個 IP 每小時 10 次、全站每天 100 次（記在 KV），超過就暫時鎖住。
+
+設定 secret（各會提示你輸入值）：
+
+```bash
+npx wrangler pages secret put ANTHROPIC_API_KEY --project-name book-digest
+npx wrangler pages secret put APP_PASSCODE --project-name book-digest
+```
+
+本機測試用 `.dev.vars`（已忽略，不進 git）搭配 `npx wrangler pages dev dist`。
 
 ```bash
 npm install

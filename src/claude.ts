@@ -75,9 +75,27 @@ const SYSTEM = `你是一位擅長替讀者整理書籍重點的編輯。使用�
 
 只根據書的內容寫，不要捏造書中沒有的例子。`
 
-function client(apiKey: string) {
-  // The key belongs to the person using this page and is sent straight from their browser to Anthropic.
-  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true })
+function client(passcode: string) {
+  // Requests go to this site's /api proxy (functions/api), which checks the passcode
+  // and adds the real API key on the server. The browser never sees the key.
+  return new Anthropic({
+    apiKey: 'held-by-proxy',
+    baseURL: `${location.origin}/api`,
+    defaultHeaders: { 'x-app-passcode': passcode },
+    dangerouslyAllowBrowser: true,
+  })
+}
+
+export async function checkPasscode(passcode: string): Promise<'ok' | 'wrong' | 'locked' | 'error'> {
+  try {
+    const r = await fetch('/api/check', { headers: { 'x-app-passcode': passcode } })
+    if (r.ok) return 'ok'
+    if (r.status === 401) return 'wrong'
+    if (r.status === 429) return 'locked'
+    return 'error'
+  } catch {
+    return 'error'
+  }
 }
 
 function bookToPrompt(book: Book): string {
@@ -102,8 +120,8 @@ export interface Estimate {
   usdHigh: number
 }
 
-export async function estimate(apiKey: string, book: Book): Promise<Estimate> {
-  const { input_tokens } = await client(apiKey).messages.countTokens(request(book))
+export async function estimate(passcode: string, book: Book): Promise<Estimate> {
+  const { input_tokens } = await client(passcode).messages.countTokens(request(book))
   const inCost = (input_tokens / 1e6) * INPUT_USD_PER_MTOK
   return {
     inputTokens: input_tokens,
@@ -122,12 +140,12 @@ export interface RunResult {
 }
 
 export async function summarize(
-  apiKey: string,
+  passcode: string,
   book: Book,
   onProgress: (chars: number) => void,
   signal?: AbortSignal,
 ): Promise<RunResult> {
-  const stream = client(apiKey).beta.messages.stream(
+  const stream = client(passcode).beta.messages.stream(
     {
       ...request(book),
       max_tokens: MAX_OUTPUT,
@@ -166,11 +184,11 @@ export async function summarize(
 }
 
 export function explainError(e: unknown): string {
-  if (e instanceof Anthropic.AuthenticationError) return 'API key 無效，請到「設定」重新輸入。'
-  if (e instanceof Anthropic.PermissionDeniedError) return '這把 API key 沒有權限使用這個模型。'
+  if (e instanceof Anthropic.AuthenticationError) return '密碼錯誤，請到「設定」重新輸入。'
+  if (e instanceof Anthropic.PermissionDeniedError) return 'API key 沒有權限使用這個模型。'
   if (e instanceof Anthropic.PaymentRequiredError) return 'API 帳戶餘額不足，請到 Anthropic Console 儲值。'
   if (e instanceof Anthropic.OverloadedError) return 'Anthropic 目前忙碌，請稍後再試。'
-  if (e instanceof Anthropic.RateLimitError) return '請求太頻繁或額度不足，稍後再試。'
+  if (e instanceof Anthropic.RateLimitError) return '請求太頻繁，或密碼錯太多次被暫時鎖住，稍後再試。'
   if (e instanceof Anthropic.BadRequestError) return `請求被拒絕：${e.message}`
   if (e instanceof Anthropic.APIUserAbortError) return '已取消。'
   if (e instanceof Anthropic.APIConnectionError) return '連不上 Anthropic，請檢查網路。'
