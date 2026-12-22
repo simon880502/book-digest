@@ -1,8 +1,11 @@
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import legacy from '@vitejs/plugin-legacy'
 
 export default defineConfig({
   plugins: [
+    // BOOX and other e-readers ship old Android WebViews; build an ES5 + polyfilled bundle for them.
+    legacy({ targets: ['defaults', 'chrome >= 61', 'android >= 61'] }),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon-180x180.png'],

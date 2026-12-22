@@ -1,5 +1,7 @@
-// Minimal EPUB reader: unzip with the browser's DecompressionStream, read the
+// Minimal EPUB reader: unzip with fflate (works on old e-reader WebViews), read the
 // OPF spine in order, and turn each XHTML file into plain text.
+
+import { inflateSync } from 'fflate'
 
 export interface Chapter {
   title: string
@@ -49,8 +51,17 @@ async function readFile(buf: ArrayBuffer, e: ZipEntry): Promise<string> {
   const raw = new Uint8Array(buf, start, e.compSize)
   if (e.method === 0) return new TextDecoder().decode(raw)
   if (e.method !== 8) throw new Error(`不支援的壓縮格式：${e.name}`)
-  const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
-  return await new Response(stream).text()
+  return new TextDecoder().decode(inflateSync(raw))
+}
+
+// File.arrayBuffer() needs Chrome 76+; FileReader works everywhere.
+function readAsArrayBuffer(file: File): Promise<ArrayBuffer> {
+  return new Promise((res, rej) => {
+    const r = new FileReader()
+    r.onload = () => res(r.result as ArrayBuffer)
+    r.onerror = () => rej(r.error)
+    r.readAsArrayBuffer(file)
+  })
 }
 
 function resolve(base: string, href: string): string {
@@ -78,7 +89,7 @@ function htmlToText(doc: Document): string {
 }
 
 export async function parseEpub(file: File): Promise<Book> {
-  const buf = await file.arrayBuffer()
+  const buf = await readAsArrayBuffer(file)
   const entries = readEntries(buf)
   const get = async (path: string) => {
     const e = entries.get(path)

@@ -42,9 +42,11 @@ p { margin: .5rem 0; }
   background: var(--ink); color: var(--bg); text-decoration: none; cursor: pointer;
 }
 .btn.ghost { background: var(--bg); color: var(--ink); }
-.row { display: flex; gap: .7rem; flex-wrap: wrap; margin: .8rem 0; }
-.stack { display: grid; gap: .6rem; }
-label { display: grid; gap: .3rem; }
+.row { margin: .8rem 0; }
+.row > * { margin: 0 .6rem .6rem 0; }
+.stack > * { margin: .6rem 0; }
+label { display: block; }
+label input { display: block; margin-top: .3rem; }
 input[type=password], input[type=text] {
   font: inherit; font-size: 1rem; padding: .55rem .7rem;
   border: 2px solid var(--line); border-radius: 6px; width: 100%;
@@ -60,7 +62,8 @@ input[type=password], input[type=text] {
 
 .shelf { list-style: none; padding: 0; margin: 0; }
 .shelf li { border-bottom: 1px solid var(--line); }
-.shelf a { display: grid; gap: .15rem; padding: .9rem 0; text-decoration: none; }
+.shelf a { display: block; padding: .9rem 0; text-decoration: none; }
+.shelf a > * { display: block; margin: .1rem 0; }
 
 .digest .lede { font-size: 1.1rem; font-weight: bold; margin: .8rem 0; }
 .digest .toc { font-size: .95rem; margin: 1rem 0; }

@@ -1,3 +1,5 @@
+// AbortController arrived in Chrome 66; the Anthropic SDK needs it.
+import 'abortcontroller-polyfill/dist/polyfill-patch-fetch'
 import './style.css'
 import { parseEpub, type Book } from './epub'
 import { estimate, summarize, explainError, MODEL, type Digest } from './claude'
@@ -142,7 +144,7 @@ async function run(fileName: string, book: Book) {
       running.signal,
     )
     const saved: SavedBook = {
-      id: crypto.randomUUID(),
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
       fileName,
       createdAt: Date.now(),
       model: r.model,
