@@ -111,10 +111,11 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
   return new Response(upstream.body, { status: upstream.status, headers: out })
 }
 
-// ---------- Accounts: each has its own bookshelf and prompt ----------
-// The main account keeps the original unprefixed keys (book:<id>, ...); account "x" uses
-// acct:x:book:<id> and so on. Share tokens stay global: share:<token> holds "<id>" for
-// the main account and "x/<id>" for account x.
+// ---------- Accounts ----------
+// Bare codes are the main account: they see every book. A "name:code" account sees and
+// changes only the books it added itself; its books still show up for the main account.
+// All books live under book:<id>; a book added by account x carries owner "x" (in the
+// stored JSON and in the list metadata). Each named account has its own prompt.
 
 interface Entry { account: string; code: string }
 const MAIN = 'main'
@@ -143,17 +144,27 @@ const MAX_BOOK_BYTES = 2_000_000
 const ok = (data: unknown) =>
   new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
 
+const ownerOf = (raw: string | null): string => {
+  if (!raw) return ''
+  try { return String((JSON.parse(raw) as { owner?: unknown }).owner ?? '') } catch { return '' }
+}
+
+/** May this account read or change the stored book? Main may touch every book. */
+const mayTouch = (acct: string, raw: string | null) => !acct || ownerOf(raw) === acct
+
 async function books(request: Request, env: Env, acct: string, rest: string): Promise<Response> {
   const [id, sub] = rest.split('/')
-  const p = ns(acct)
-  if (sub === 'share' && ID.test(id)) return share(request, env, acct, id)
+  if (sub === 'share' && ID.test(id)) {
+    if (!mayTouch(acct, await env.GUARD.get(`book:${id}`))) return json(404, '找不到這本書')
+    return share(request, env, id)
+  }
   if (sub !== undefined) return json(404, '不支援的路徑')
   if (!id) {
     if (request.method !== 'GET') return json(405, '不支援的方法')
     const items: unknown[] = []
     let cursor: string | undefined
     do {
-      const page = await env.GUARD.list({ prefix: `${p}book:`, cursor })
+      const page = await env.GUARD.list({ prefix: 'book:', cursor })
       for (const k of page.keys) {
         let meta = (k.metadata ?? {}) as Record<string, unknown>
         if (!meta.model) {
@@ -172,31 +183,40 @@ async function books(request: Request, env: Env, acct: string, rest: string): Pr
             await env.GUARD.put(k.name, raw, { metadata: meta })
           }
         }
-        items.push({ id: k.name.slice(p.length + 5), ...meta })
+        if (acct && meta.owner !== acct) continue
+        items.push({ id: k.name.slice(5), ...meta })
       }
       cursor = page.list_complete ? undefined : page.cursor
     } while (cursor)
     return ok(items)
   }
   if (!ID.test(id)) return json(400, '書的編號格式不對')
-  const key = `${p}book:${id}`
+  const key = `book:${id}`
+  const existing = await env.GUARD.get(key)
 
   if (request.method === 'GET') {
-    const v = await env.GUARD.get(key)
-    return v ? new Response(v, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }) : json(404, '找不到這本書')
+    return existing && mayTouch(acct, existing)
+      ? new Response(existing, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+      : json(404, '找不到這本書')
   }
   if (request.method === 'DELETE') {
-    await Promise.all([env.GUARD.delete(key), unshare(env, acct, id)])
+    if (existing && !mayTouch(acct, existing)) return json(404, '找不到這本書')
+    await Promise.all([env.GUARD.delete(key), unshare(env, id)])
     return ok({ deleted: id })
   }
   if (request.method === 'PUT') {
     const text = await request.text()
     if (text.length > MAX_BOOK_BYTES) return json(413, '書摘太大')
-    let b: { id?: string; createdAt?: number; costUsd?: number; model?: string; digest?: { title?: string; author?: string; one_liner?: string } }
+    let b: { id?: string; owner?: string; createdAt?: number; costUsd?: number; model?: string; digest?: { title?: string; author?: string; one_liner?: string } }
     try { b = JSON.parse(text) } catch { return json(400, '不是有效的 JSON') }
     if (b.id !== id || !b.digest) return json(400, '書摘資料不完整')
-    await env.GUARD.put(key, text, {
+    if (existing && !mayTouch(acct, existing)) return json(409, '這個編號已經有別的書')
+    // A named account always owns what it saves; main keeps whatever owner the book already had.
+    const owner = acct || ownerOf(existing) || undefined
+    b.owner = owner
+    await env.GUARD.put(key, JSON.stringify(b), {
       metadata: {
+        owner,
         createdAt: b.createdAt ?? 0,
         costUsd: typeof b.costUsd === 'number' ? b.costUsd : undefined,
         model: String(b.model ?? '').slice(0, 40),
@@ -227,30 +247,30 @@ function newToken(): string {
   return out
 }
 
-async function unshare(env: Env, acct: string, id: string): Promise<void> {
-  const forKey = `${ns(acct)}sharefor:${id}`
+async function unshare(env: Env, id: string): Promise<void> {
+  const forKey = `sharefor:${id}`
   const token = await env.GUARD.get(forKey)
   if (token) await Promise.all([env.GUARD.delete(`share:${token}`), env.GUARD.delete(forKey)])
 }
 
-async function share(request: Request, env: Env, acct: string, id: string): Promise<Response> {
+async function share(request: Request, env: Env, id: string): Promise<Response> {
   const origin = new URL(request.url).origin
-  const forKey = `${ns(acct)}sharefor:${id}`
+  const forKey = `sharefor:${id}`
   if (request.method === 'GET') {
     const token = await env.GUARD.get(forKey)
     return ok({ url: token ? `${origin}/s/${token}` : null })
   }
   if (request.method === 'POST') {
-    if (!(await env.GUARD.get(`${ns(acct)}book:${id}`))) return json(404, '找不到這本書（可能還沒同步到雲端）')
+    if (!(await env.GUARD.get(`book:${id}`))) return json(404, '找不到這本書（可能還沒同步到雲端）')
     let token = await env.GUARD.get(forKey)
     if (!token) {
       token = newToken()
-      await Promise.all([env.GUARD.put(`share:${token}`, acct ? `${acct}/${id}` : id), env.GUARD.put(forKey, token)])
+      await Promise.all([env.GUARD.put(`share:${token}`, id), env.GUARD.put(forKey, token)])
     }
     return ok({ url: `${origin}/s/${token}` })
   }
   if (request.method === 'DELETE') {
-    await unshare(env, acct, id)
+    await unshare(env, id)
     return ok({ url: null })
   }
   return json(405, '不支援的方法')

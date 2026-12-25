@@ -14,6 +14,8 @@ export interface SavedBook {
   synced?: boolean
   /** when the upload succeeded; KV lists can lag ~1 minute behind writes */
   syncedAt?: number
+  /** named account that added the book (set by the server); missing = main */
+  owner?: string
   /** which bookshelf (passcode account) this local copy belongs to; missing = main */
   account?: string
 }
