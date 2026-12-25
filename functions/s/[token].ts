@@ -69,7 +69,9 @@ export async function onRequestGet({ env, params }: { env: Env; params: { token:
   if (!/^([0-9A-Za-z]{10}|[0-9a-f]{32})$/.test(params.token)) return gone()
   const id = await env.GUARD.get(`share:${params.token}`)
   if (!id) return gone()
-  const raw = await env.GUARD.get(`book:${id}`)
+  // "<id>" for the main account, "<account>/<id>" for a separate one.
+  const slash = id.indexOf('/')
+  const raw = await env.GUARD.get(slash < 0 ? `book:${id}` : `acct:${id.slice(0, slash)}:book:${id.slice(slash + 1)}`)
   if (!raw) return gone()
   const { digest } = JSON.parse(raw) as { digest: Digest }
   return page(`${digest.title} — 書摘`, digestHtml(digest))

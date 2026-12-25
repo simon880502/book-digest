@@ -14,6 +14,8 @@ export interface SavedBook {
   synced?: boolean
   /** when the upload succeeded; KV lists can lag ~1 minute behind writes */
   syncedAt?: number
+  /** which bookshelf (passcode account) this local copy belongs to; missing = main */
+  account?: string
 }
 
 export interface ShelfItem {
@@ -34,6 +36,15 @@ export const passcode = {
   clear: () => localStorage.removeItem(KEY_STORAGE),
 }
 
+// Which bookshelf the saved passcode opens. The server says so on every bookshelf
+// response (x-account); local copies are tagged so two accounts on one device stay apart.
+const ACCOUNT_STORAGE = 'book-digest.account'
+export const account = {
+  get: () => localStorage.getItem(ACCOUNT_STORAGE) || 'main',
+  set: (a: string) => localStorage.setItem(ACCOUNT_STORAGE, a || 'main'),
+}
+const isMine = (b: SavedBook | undefined) => !!b && (b.account || 'main') === account.get()
+
 function db(): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
     const r = indexedDB.open('book-digest', 1)
@@ -53,9 +64,12 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
 }
 
 const local = {
-  all: () => tx<SavedBook[]>('readonly', (s) => s.getAll()),
-  get: (id: string) => tx<SavedBook | undefined>('readonly', (s) => s.get(id)),
-  put: (b: SavedBook) => tx('readwrite', (s) => s.put(b)),
+  all: async () => (await tx<SavedBook[]>('readonly', (s) => s.getAll())).filter(isMine),
+  get: async (id: string) => {
+    const b = await tx<SavedBook | undefined>('readonly', (s) => s.get(id))
+    return isMine(b) ? b : undefined
+  },
+  put: (b: SavedBook) => tx('readwrite', (s) => s.put({ ...b, account: b.account || account.get() })),
   remove: (id: string) => tx('readwrite', (s) => s.delete(id)),
 }
 
@@ -64,6 +78,8 @@ async function cloud(path: string, init: RequestInit = {}): Promise<Response> {
   const headers: Record<string, string> = { 'x-app-passcode': passcode.get() }
   if (init.body) headers['content-type'] = 'application/json'
   const r = await fetch(`/api/books${path}`, { ...init, headers, cache: 'no-store' })
+  const acct = r.headers.get('x-account')
+  if (acct) account.set(acct)
   if (!r.ok && r.status !== 404) throw new Error(`雲端書櫃錯誤（${r.status}）`)
   return r
 }
@@ -79,7 +95,7 @@ const toItem = (b: SavedBook): ShelfItem => ({
 })
 
 async function upload(b: SavedBook): Promise<void> {
-  const { synced: _s, syncedAt: _t, ...data } = b
+  const { synced: _s, syncedAt: _t, account: _a, ...data } = b
   await cloud(`/${b.id}`, { method: 'PUT', body: JSON.stringify(data) })
   await local.put({ ...b, synced: true, syncedAt: Date.now() })
 }
@@ -87,13 +103,14 @@ async function upload(b: SavedBook): Promise<void> {
 export const books = {
   /** Merge the cloud list with this device: upload books not synced yet, drop ones deleted elsewhere. */
   async shelf(): Promise<{ items: ShelfItem[]; offline: boolean }> {
-    const mine = await local.all()
     let remote: ShelfItem[]
     try {
-      remote = await (await cloud('')).json()
+      remote = await (await cloud('')).json() // also refreshes which account this is
     } catch {
+      const mine = await local.all()
       return { items: mine.map(toItem).sort((a, b) => b.createdAt - a.createdAt), offline: true }
     }
+    const mine = await local.all()
     const remoteIds = new Set(remote.map((r) => r.id))
     const items = remote.slice()
     for (const b of mine) {

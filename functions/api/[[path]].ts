@@ -66,10 +66,12 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
   }
 
   const passcode = request.headers.get('x-app-passcode') ?? ''
-  // APP_PASSCODE may hold several codes separated by commas; all share one bookshelf.
-  const codes = env.APP_PASSCODE.split(',').map((c) => c.trim()).filter(Boolean)
-  const matches = await Promise.all(codes.map((c) => sameSecret(passcode, c)))
-  if (!matches.some(Boolean)) {
+  // APP_PASSCODE holds comma-separated entries. A bare code opens the main bookshelf;
+  // "name:code" opens a separate bookshelf called name (letters and digits only).
+  const entries = env.APP_PASSCODE.split(',').map(parseEntry).filter((e): e is Entry => !!e)
+  const matches = await Promise.all(entries.map((e) => sameSecret(passcode, e.code)))
+  const hit = entries.find((_, i) => matches[i])
+  if (!hit) {
     await Promise.all([
       env.GUARD.put(ipKey, String(Number(ipFails) + 1), { expirationTtl: 3600 }),
       env.GUARD.put(dayKey, String(Number(dayFails) + 1), { expirationTtl: 2 * 86400 }),
@@ -78,9 +80,14 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
   }
 
   const path = (params.path ?? []).join('/')
-  if (path === 'check') return json(200, 'ok')
-  if (path === 'books' || path.startsWith('books/')) return books(request, env, path.slice(6))
-  if (path === 'settings/prompt') return promptSetting(request, env)
+  const acct = hit.account
+  const tag = (r: Response) => {
+    r.headers.set('x-account', acct || MAIN)
+    return r
+  }
+  if (path === 'check') return tag(ok({ account: acct || MAIN }))
+  if (path === 'books' || path.startsWith('books/')) return tag(await books(request, env, acct, path.slice(6)))
+  if (path === 'settings/prompt') return tag(await promptSetting(request, env, acct))
   if (request.method !== 'POST' || !ALLOWED.has(path)) return json(404, '不支援的路徑')
 
   const headers = new Headers({ 'x-api-key': env.ANTHROPIC_API_KEY })
@@ -104,6 +111,28 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
   return new Response(upstream.body, { status: upstream.status, headers: out })
 }
 
+// ---------- Accounts: each has its own bookshelf and prompt ----------
+// The main account keeps the original unprefixed keys (book:<id>, ...); account "x" uses
+// acct:x:book:<id> and so on. Share tokens stay global: share:<token> holds "<id>" for
+// the main account and "x/<id>" for account x.
+
+interface Entry { account: string; code: string }
+const MAIN = 'main'
+const ACCOUNT = /^[a-z0-9]{1,20}$/
+
+function parseEntry(raw: string): Entry | null {
+  const s = raw.trim()
+  if (!s) return null
+  const i = s.indexOf(':')
+  if (i < 0) return { account: '', code: s }
+  const account = s.slice(0, i).trim().toLowerCase()
+  const code = s.slice(i + 1).trim()
+  if (!ACCOUNT.test(account) || account === MAIN || !code) return null
+  return { account, code }
+}
+
+const ns = (acct: string) => (acct ? `acct:${acct}:` : '')
+
 // ---------- Cloud bookshelf: digests stored in KV under book:<id> ----------
 // List metadata is kept on each key so the shelf loads with one list call
 // (KV caps metadata at 1024 bytes, so the text fields are trimmed).
@@ -114,16 +143,17 @@ const MAX_BOOK_BYTES = 2_000_000
 const ok = (data: unknown) =>
   new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
 
-async function books(request: Request, env: Env, rest: string): Promise<Response> {
+async function books(request: Request, env: Env, acct: string, rest: string): Promise<Response> {
   const [id, sub] = rest.split('/')
-  if (sub === 'share' && ID.test(id)) return share(request, env, id)
+  const p = ns(acct)
+  if (sub === 'share' && ID.test(id)) return share(request, env, acct, id)
   if (sub !== undefined) return json(404, '不支援的路徑')
   if (!id) {
     if (request.method !== 'GET') return json(405, '不支援的方法')
     const items: unknown[] = []
     let cursor: string | undefined
     do {
-      const page = await env.GUARD.list({ prefix: 'book:', cursor })
+      const page = await env.GUARD.list({ prefix: `${p}book:`, cursor })
       for (const k of page.keys) {
         let meta = (k.metadata ?? {}) as Record<string, unknown>
         if (!meta.model) {
@@ -142,21 +172,21 @@ async function books(request: Request, env: Env, rest: string): Promise<Response
             await env.GUARD.put(k.name, raw, { metadata: meta })
           }
         }
-        items.push({ id: k.name.slice(5), ...meta })
+        items.push({ id: k.name.slice(p.length + 5), ...meta })
       }
       cursor = page.list_complete ? undefined : page.cursor
     } while (cursor)
     return ok(items)
   }
   if (!ID.test(id)) return json(400, '書的編號格式不對')
-  const key = `book:${id}`
+  const key = `${p}book:${id}`
 
   if (request.method === 'GET') {
     const v = await env.GUARD.get(key)
     return v ? new Response(v, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }) : json(404, '找不到這本書')
   }
   if (request.method === 'DELETE') {
-    await Promise.all([env.GUARD.delete(key), unshare(env, id)])
+    await Promise.all([env.GUARD.delete(key), unshare(env, acct, id)])
     return ok({ deleted: id })
   }
   if (request.method === 'PUT') {
@@ -197,28 +227,30 @@ function newToken(): string {
   return out
 }
 
-async function unshare(env: Env, id: string): Promise<void> {
-  const token = await env.GUARD.get(`sharefor:${id}`)
-  if (token) await Promise.all([env.GUARD.delete(`share:${token}`), env.GUARD.delete(`sharefor:${id}`)])
+async function unshare(env: Env, acct: string, id: string): Promise<void> {
+  const forKey = `${ns(acct)}sharefor:${id}`
+  const token = await env.GUARD.get(forKey)
+  if (token) await Promise.all([env.GUARD.delete(`share:${token}`), env.GUARD.delete(forKey)])
 }
 
-async function share(request: Request, env: Env, id: string): Promise<Response> {
+async function share(request: Request, env: Env, acct: string, id: string): Promise<Response> {
   const origin = new URL(request.url).origin
+  const forKey = `${ns(acct)}sharefor:${id}`
   if (request.method === 'GET') {
-    const token = await env.GUARD.get(`sharefor:${id}`)
+    const token = await env.GUARD.get(forKey)
     return ok({ url: token ? `${origin}/s/${token}` : null })
   }
   if (request.method === 'POST') {
-    if (!(await env.GUARD.get(`book:${id}`))) return json(404, '找不到這本書（可能還沒同步到雲端）')
-    let token = await env.GUARD.get(`sharefor:${id}`)
+    if (!(await env.GUARD.get(`${ns(acct)}book:${id}`))) return json(404, '找不到這本書（可能還沒同步到雲端）')
+    let token = await env.GUARD.get(forKey)
     if (!token) {
       token = newToken()
-      await Promise.all([env.GUARD.put(`share:${token}`, id), env.GUARD.put(`sharefor:${id}`, token)])
+      await Promise.all([env.GUARD.put(`share:${token}`, acct ? `${acct}/${id}` : id), env.GUARD.put(forKey, token)])
     }
     return ok({ url: `${origin}/s/${token}` })
   }
   if (request.method === 'DELETE') {
-    await unshare(env, id)
+    await unshare(env, acct, id)
     return ok({ url: null })
   }
   return json(405, '不支援的方法')
@@ -227,10 +259,11 @@ async function share(request: Request, env: Env, id: string): Promise<Response> 
 // ---------- Editable system prompt (empty = use the one built into the app) ----------
 const MAX_PROMPT_CHARS = 20_000
 
-async function promptSetting(request: Request, env: Env): Promise<Response> {
-  if (request.method === 'GET') return ok({ prompt: await env.GUARD.get('settings:prompt') })
+async function promptSetting(request: Request, env: Env, acct: string): Promise<Response> {
+  const key = `${ns(acct)}settings:prompt`
+  if (request.method === 'GET') return ok({ prompt: await env.GUARD.get(key) })
   if (request.method === 'DELETE') {
-    await env.GUARD.delete('settings:prompt')
+    await env.GUARD.delete(key)
     return ok({ prompt: null })
   }
   if (request.method === 'PUT') {
@@ -239,7 +272,7 @@ async function promptSetting(request: Request, env: Env): Promise<Response> {
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
     if (!prompt) return json(400, 'prompt 不能是空的')
     if (prompt.length > MAX_PROMPT_CHARS) return json(413, 'prompt 太長')
-    await env.GUARD.put('settings:prompt', prompt)
+    await env.GUARD.put(key, prompt)
     return ok({ prompt })
   }
   return json(405, '不支援的方法')

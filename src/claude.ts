@@ -117,15 +117,20 @@ function client(passcode: string) {
   })
 }
 
-export async function checkPasscode(passcode: string): Promise<'ok' | 'wrong' | 'locked' | 'error'> {
+export async function checkPasscode(
+  passcode: string,
+): Promise<{ result: 'ok' | 'wrong' | 'locked' | 'error'; account?: string }> {
   try {
-    const r = await fetch('/api/check', { headers: { 'x-app-passcode': passcode } })
-    if (r.ok) return 'ok'
-    if (r.status === 401) return 'wrong'
-    if (r.status === 429) return 'locked'
-    return 'error'
+    const r = await fetch('/api/check', { headers: { 'x-app-passcode': passcode }, cache: 'no-store' })
+    if (r.ok) {
+      const body = (await r.json().catch(() => ({}))) as { account?: string }
+      return { result: 'ok', account: body.account || 'main' }
+    }
+    if (r.status === 401) return { result: 'wrong' }
+    if (r.status === 429) return { result: 'locked' }
+    return { result: 'error' }
   } catch {
-    return 'error'
+    return { result: 'error' }
   }
 }
 

@@ -4,7 +4,7 @@ import './style.css'
 import type { Book } from './epub'
 import { parseBook } from './formats'
 import { estimate, summarize, explainError, checkPasscode, costOf, DEFAULT_SYSTEM, MODELS, preferredModel, modelLabel, type ModelId, type Digest } from './claude'
-import { passcode, books, shareLink, promptSetting, type SavedBook } from './store'
+import { passcode, account, books, shareLink, promptSetting, type SavedBook } from './store'
 import { initPaging, pagingSetting, applyFont, fontSetting, FONT_SIZES, type FontSize } from './paging'
 
 const app = document.getElementById('app')!
@@ -132,7 +132,7 @@ function renderSettings() {
       <label>密碼（6 位數字）
         <input id="k" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="${has ? '已設定，可重新輸入' : '••••••'}">
       </label>
-      <p class="muted small">只要在這台裝置輸入一次就會記住。API key 存在伺服器，不會出現在這台裝置上。</p>
+      <p class="muted small">只要在這台裝置輸入一次就會記住。API key 存在伺服器，不會出現在這台裝置上。${has ? `目前書櫃：${account.get() === 'main' ? '主書櫃' : esc(account.get())}。` : ''}</p>
       <div class="row"><button class="btn" type="submit">儲存</button>
       ${has ? '<button class="btn ghost" type="button" id="clr">登出</button>' : ''}</div>
       <p id="msg" class="small"></p>
@@ -145,7 +145,7 @@ function renderSettings() {
     <p>${MODELS.map((m) => `<label class="choice"><input type="radio" name="model" value="${m.id}" ${preferredModel.get() === m.id ? 'checked' : ''}> ${m.label}</label>`).join('')}</p>
     <p class="muted small">上傳時也可以針對單本改用另一個模型。</p>
     ${has ? `<h2>整理用的 prompt</h2>
-    <p class="muted small">所有裝置共用。輸出的欄位（one_liner、overview、core_concepts、chapters、takeaways）是固定的，改寫時請保留對這些欄位的說明。改了只影響之後整理的書。</p>
+    <p class="muted small">同一個書櫃的所有裝置共用。輸出的欄位（one_liner、overview、core_concepts、chapters、takeaways）是固定的，改寫時請保留對這些欄位的說明。改了只影響之後整理的書。</p>
     <textarea id="prompt" rows="16">載入中…</textarea>
     <div class="row"><button class="btn" type="button" id="psave">儲存 prompt</button><button class="btn ghost" type="button" id="preset">恢復預設</button></div>
     <p id="pmsg" class="small"></p>` : ''}
@@ -157,10 +157,11 @@ function renderSettings() {
     const v = (document.getElementById('k') as HTMLInputElement).value.trim()
     if (!/^\d{6}$/.test(v)) { msg.textContent = '請輸入 6 位數字。'; return }
     msg.textContent = '確認中…'
-    const r = await checkPasscode(v)
+    const { result: r, account: acct } = await checkPasscode(v)
     if (r === 'ok') {
       passcode.set(v)
-      msg.textContent = '密碼正確，已記住。'
+      account.set(acct ?? 'main')
+      msg.textContent = `密碼正確，已記住。目前書櫃：${acct === 'main' ? '主書櫃' : acct}。`
     } else {
       msg.textContent =
         r === 'wrong' ? '密碼錯誤。' : r === 'locked' ? '錯誤太多次，已暫時鎖住，請一小時後再試。' : '連不上伺服器，請稍後再試。'
@@ -168,6 +169,7 @@ function renderSettings() {
   })
   document.getElementById('clr')?.addEventListener('click', () => {
     passcode.clear()
+    localStorage.removeItem('book-digest.account')
     renderSettings()
   })
   const ta = document.getElementById('prompt') as HTMLTextAreaElement | null
