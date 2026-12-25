@@ -86,6 +86,11 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
     return r
   }
   if (path === 'check') return tag(ok({ account: acct || MAIN }))
+  if (path === 'accounts') {
+    // Only the main account may see which named accounts exist (to give them books).
+    if (acct) return json(403, '只有管理員可以看')
+    return tag(ok({ accounts: [...new Set(entries.map((e) => e.account).filter(Boolean))] }))
+  }
   if (path === 'books' || path.startsWith('books/')) return tag(await books(request, env, acct, path.slice(6)))
   if (path === 'settings/prompt') return tag(await promptSetting(request, env, acct))
   if (request.method !== 'POST' || !ALLOWED.has(path)) return json(404, '不支援的路徑')
@@ -149,11 +154,22 @@ const ownerOf = (raw: string | null): string => {
   try { return String((JSON.parse(raw) as { owner?: unknown }).owner ?? '') } catch { return '' }
 }
 
-/** May this account read or change the stored book? Main may touch every book. */
+const viewersOf = (raw: string | null): string[] => {
+  if (!raw) return []
+  try {
+    const v = (JSON.parse(raw) as { viewers?: unknown }).viewers
+    return Array.isArray(v) ? v.map(String) : []
+  } catch { return [] }
+}
+
+/** May this account change (or delete, or share) the stored book? Main may touch every book. */
 const mayTouch = (acct: string, raw: string | null) => !acct || ownerOf(raw) === acct
+/** May it read the book? Also true when the main account gave the book to it. */
+const mayRead = (acct: string, raw: string | null) => mayTouch(acct, raw) || viewersOf(raw).includes(acct)
 
 async function books(request: Request, env: Env, acct: string, rest: string): Promise<Response> {
   const [id, sub] = rest.split('/')
+  if (sub === 'viewers' && ID.test(id)) return setViewers(request, env, acct, id)
   if (sub === 'share' && ID.test(id)) {
     if (!mayTouch(acct, await env.GUARD.get(`book:${id}`))) return json(404, '找不到這本書')
     return share(request, env, id)
@@ -183,7 +199,8 @@ async function books(request: Request, env: Env, acct: string, rest: string): Pr
             await env.GUARD.put(k.name, raw, { metadata: meta })
           }
         }
-        if (acct && meta.owner !== acct) continue
+        const viewers = Array.isArray(meta.viewers) ? (meta.viewers as string[]) : []
+        if (acct && meta.owner !== acct && !viewers.includes(acct)) continue
         items.push({ id: k.name.slice(5), ...meta })
       }
       cursor = page.list_complete ? undefined : page.cursor
@@ -195,7 +212,7 @@ async function books(request: Request, env: Env, acct: string, rest: string): Pr
   const existing = await env.GUARD.get(key)
 
   if (request.method === 'GET') {
-    return existing && mayTouch(acct, existing)
+    return existing && mayRead(acct, existing)
       ? new Response(existing, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
       : json(404, '找不到這本書')
   }
@@ -207,16 +224,20 @@ async function books(request: Request, env: Env, acct: string, rest: string): Pr
   if (request.method === 'PUT') {
     const text = await request.text()
     if (text.length > MAX_BOOK_BYTES) return json(413, '書摘太大')
-    let b: { id?: string; owner?: string; createdAt?: number; costUsd?: number; model?: string; digest?: { title?: string; author?: string; one_liner?: string } }
+    let b: { id?: string; owner?: string; viewers?: string[]; createdAt?: number; costUsd?: number; model?: string; digest?: { title?: string; author?: string; one_liner?: string } }
     try { b = JSON.parse(text) } catch { return json(400, '不是有效的 JSON') }
     if (b.id !== id || !b.digest) return json(400, '書摘資料不完整')
     if (existing && !mayTouch(acct, existing)) return json(409, '這個編號已經有別的書')
     // A named account always owns what it saves; main keeps whatever owner the book already had.
     const owner = acct || ownerOf(existing) || undefined
     b.owner = owner
+    // Who else may read it is the main account's call; keep what is stored.
+    const viewers = viewersOf(existing)
+    b.viewers = viewers.length ? viewers : undefined
     await env.GUARD.put(key, JSON.stringify(b), {
       metadata: {
         owner,
+        viewers: b.viewers,
         createdAt: b.createdAt ?? 0,
         costUsd: typeof b.costUsd === 'number' ? b.costUsd : undefined,
         model: String(b.model ?? '').slice(0, 40),
@@ -228,6 +249,36 @@ async function books(request: Request, env: Env, acct: string, rest: string): Pr
     return ok({ saved: id })
   }
   return json(405, '不支援的方法')
+}
+
+// ---------- Giving a book to named accounts (main account only): read-only for them ----------
+async function setViewers(request: Request, env: Env, acct: string, id: string): Promise<Response> {
+  if (acct) return json(403, '只有管理員可以把書給別的帳號')
+  if (request.method !== 'PUT') return json(405, '不支援的方法')
+  const key = `book:${id}`
+  const raw = await env.GUARD.get(key)
+  if (!raw) return json(404, '找不到這本書（可能還沒同步到雲端）')
+  let body: { viewers?: unknown }
+  try { body = await request.json() } catch { return json(400, '不是有效的 JSON') }
+  const known = new Set(
+    env.APP_PASSCODE.split(',').map(parseEntry).filter((e): e is Entry => !!e).map((e) => e.account).filter(Boolean),
+  )
+  const viewers = Array.isArray(body.viewers) ? [...new Set(body.viewers.map(String))].filter((v) => known.has(v)) : []
+  const b = JSON.parse(raw) as Record<string, unknown> & { digest: { title?: string; author?: string; one_liner?: string } }
+  b.viewers = viewers.length ? viewers : undefined
+  await env.GUARD.put(key, JSON.stringify(b), {
+    metadata: {
+      owner: b.owner,
+      viewers: b.viewers,
+      createdAt: b.createdAt ?? 0,
+      costUsd: typeof b.costUsd === 'number' ? b.costUsd : undefined,
+      model: String(b.model ?? '').slice(0, 40),
+      title: String(b.digest?.title ?? '').slice(0, 80),
+      author: String(b.digest?.author ?? '').slice(0, 40),
+      one_liner: String(b.digest?.one_liner ?? '').slice(0, 120),
+    },
+  })
+  return ok({ viewers })
 }
 
 // ---------- Share links: share:<token> -> book id, sharefor:<id> -> token ----------

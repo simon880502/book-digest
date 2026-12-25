@@ -4,7 +4,7 @@ import './style.css'
 import type { Book } from './epub'
 import { parseBook } from './formats'
 import { estimate, summarize, explainError, checkPasscode, costOf, DEFAULT_SYSTEM, MODELS, preferredModel, modelLabel, type ModelId, type Digest } from './claude'
-import { passcode, account, books, shareLink, promptSetting, type SavedBook } from './store'
+import { passcode, account, books, shareLink, promptSetting, giveTo, type SavedBook } from './store'
 import { initPaging, pagingSetting, applyFont, fontSetting, FONT_SIZES, type FontSize } from './paging'
 
 const app = document.getElementById('app')!
@@ -414,6 +414,9 @@ async function renderBook(id: string) {
     return
   }
   if (!b) { location.hash = '#/'; return }
+  const me = account.get()
+  // A book the main account gave to this named account: read-only here.
+  const given = me !== 'main' && (b.owner || 'main') !== me
   app.innerHTML = `${nav('')}
   <main>
     <p class="small"><span class="badge">${esc(modelLabel(b.model))}</span> 整理</p>
@@ -422,11 +425,14 @@ async function renderBook(id: string) {
       <p class="muted small">${esc(b.fileName)} · ${fmtDate(b.createdAt)} · ${esc(b.model)} · ${b.inputTokens.toLocaleString()} in / ${b.outputTokens.toLocaleString()} out tokens · 花費 ${usd(b.costUsd ?? costOf(b.model, b.inputTokens, b.outputTokens))}</p>
       <div class="row">
         <button class="btn" id="top">回到最上面</button>
-        <button class="btn ghost" id="share">分享連結</button>
+        ${given ? '' : '<button class="btn ghost" id="share">分享連結</button>'}
         <button class="btn ghost" id="expand">全部展開</button>
         <button class="btn ghost" id="export">匯出 HTML</button>
-        <button class="btn ghost" id="del">刪除</button>
+        ${given ? '' : '<button class="btn ghost" id="del">刪除</button>'}
       </div>
+      ${given ? '<p class="muted small">這本是管理員給你的，只能看。</p>' : ''}
+      ${b.owner && me === 'main' ? `<p class="muted small">由帳號「${esc(b.owner)}」新增。</p>` : ''}
+      <div id="givebox"></div>
       <div id="sharebox"></div>
     </footer>
   </main>`
@@ -459,8 +465,31 @@ async function renderBook(id: string) {
       }
     })
   }
-  shareLink.get(b.id).then(showShare).catch(() => {})
-  document.getElementById('share')!.addEventListener('click', async () => {
+  if (me === 'main') {
+    giveTo.accounts().then((names) => {
+      const others = names.filter((n) => n !== b!.owner)
+      if (!others.length) return
+      const box = document.getElementById('givebox')!
+      const has = new Set(b!.viewers ?? [])
+      box.innerHTML = `<p>給其他帳號看（對方只能看，不能改或刪）：${others
+        .map((n) => `<label class="choice inline"><input type="checkbox" name="give" value="${esc(n)}" ${has.has(n) ? 'checked' : ''}> ${esc(n)}</label>`)
+        .join('')}</p><p id="givemsg" class="small"></p>`
+      box.addEventListener('change', async () => {
+        const picked = Array.from(box.querySelectorAll<HTMLInputElement>('input[name=give]:checked')).map((i) => i.value)
+        const gmsg = document.getElementById('givemsg')!
+        gmsg.textContent = '儲存中…'
+        try {
+          await giveTo.set(b!, picked)
+          b!.viewers = picked.length ? picked : undefined
+          gmsg.textContent = picked.length ? `已給：${picked.join('、')}` : '沒有給任何帳號。'
+        } catch (err) {
+          gmsg.textContent = err instanceof Error && !/雲端書櫃錯誤/.test(err.message) ? err.message : '連不上雲端，沒有儲存。'
+        }
+      })
+    }).catch(() => {})
+  }
+  if (!given) shareLink.get(b.id).then(showShare).catch(() => {})
+  document.getElementById('share')?.addEventListener('click', async () => {
     sharebox.innerHTML = '<p class="small">產生連結中…</p>'
     try {
       showShare(await shareLink.create(b!.id))
@@ -485,7 +514,7 @@ async function renderBook(id: string) {
     a.click()
     URL.revokeObjectURL(a.href)
   })
-  document.getElementById('del')!.addEventListener('click', async () => {
+  document.getElementById('del')?.addEventListener('click', async () => {
     if (!confirm(`確定刪除「${b.digest.title}」的書摘？所有裝置上都會一起刪掉。`)) return
     try {
       await books.remove(b.id)

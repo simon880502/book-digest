@@ -16,6 +16,8 @@ export interface SavedBook {
   syncedAt?: number
   /** named account that added the book (set by the server); missing = main */
   owner?: string
+  /** named accounts the main account gave this book to (they can only read it) */
+  viewers?: string[]
   /** which bookshelf (passcode account) this local copy belongs to; missing = main */
   account?: string
 }
@@ -172,6 +174,20 @@ export const shareLink = {
   },
   async remove(id: string): Promise<void> {
     await cloud(`/${id}/share`, { method: 'DELETE' })
+  },
+}
+
+/** Main account only: which named accounts exist, and giving a book to some of them. */
+export const giveTo = {
+  async accounts(): Promise<string[]> {
+    const r = await fetch('/api/accounts', { headers: { 'x-app-passcode': passcode.get() }, cache: 'no-store' })
+    if (!r.ok) return []
+    return ((await r.json()).accounts ?? []) as string[]
+  },
+  async set(b: SavedBook, viewers: string[]): Promise<void> {
+    const r = await cloud(`/${b.id}/viewers`, { method: 'PUT', body: JSON.stringify({ viewers }) })
+    if (r.status === 404) throw new Error('這本書還沒同步到雲端，請先到書櫃按「立即同步」。')
+    await local.put({ ...b, viewers: viewers.length ? viewers : undefined })
   },
 }
 
